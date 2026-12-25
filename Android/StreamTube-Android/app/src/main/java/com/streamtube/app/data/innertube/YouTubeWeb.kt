@@ -110,6 +110,18 @@ class ChannelHome(val featured: VideoItem?, val shelves: List<Shelf>)
 
 /** Requests that NewPipeExtractor doesn't cover, ported from the desktop app. */
 object YouTubeWeb {
+    private const val VIDEOS_TAB = "EgZ2aWRlb3PyBgQKAjoA"
+
+    /** A channel's Videos tab uploads, with durations (skips members-only items). */
+    suspend fun channelVideos(channelId: String): List<VideoItem> {
+        if (!channelId.startsWith("UC")) return emptyList()
+        val r = InnerTube.call("browse") {
+            put("browseId", channelId)
+            put("params", VIDEOS_TAB)
+        }
+        return Items.collect(r["contents"], skipMembersOnly = true).items.filterIsInstance<VideoItem>()
+    }
+
     suspend fun search(query: String, filters: SearchFilters, auth: InnerTubeAuth? = null): ItemPage {
         val r = InnerTube.call("search", auth = auth) {
             put("query", query)

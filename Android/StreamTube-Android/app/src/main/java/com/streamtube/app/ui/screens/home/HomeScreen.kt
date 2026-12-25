@@ -140,6 +140,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private val personal = com.streamtube.app.data.PersonalFeed(
         c.db, c.account,
         search = { q -> c.youtube.search(q, SearchFilter.Videos).items },
+        ensureFeedFresh = { c.feed.refreshIfNeeded() },
     )
 
     private var recentFollowJob: Job? = null
@@ -197,6 +198,10 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         val s = c.settings.current
         if (s.homeFeed == "subscriptions") {
             val avatars = c.db.subscriptions().list().associate { it.channelUrl to it.avatar }
+            if (avatars.isNotEmpty()) {
+                val isRefreshing = pagers[HomeTab.ForYou]?.state?.value?.refreshing == true
+                runCatching { if (isRefreshing) c.feed.refresh() else c.feed.refreshIfNeeded() }
+            }
             val feed = c.db.feed().latest(200).filter { it.channelUrl in avatars }
             if (feed.isNotEmpty()) {
                 return feed.map { it.toVideo(avatars[it.channelUrl]) }
@@ -225,6 +230,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     private suspend fun recent(): List<ContentItem> {
+        if (c.account.signedIn) runCatching { c.feed.refreshIfNeeded() }
         val cutoff = System.currentTimeMillis() - 14L * 86_400_000
         val avatars = c.db.subscriptions().list().associate { it.channelUrl to it.avatar }
         val fromFeed = c.db.feed().latest(300).filter { it.uploadedAt >= cutoff && it.channelUrl in avatars }.map { it.toVideo(avatars[it.channelUrl]) }
@@ -234,7 +240,14 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         } else {
             emptyList()
         }
-        return (fromFeed + fromHome).distinctBy { it.id }.sortedByDescending { it.uploadedAt ?: 0 }
+        val merged = LinkedHashMap<String, VideoItem>()
+        for (v in fromFeed + fromHome) {
+            val existing = merged[v.id]
+            if (existing == null || (existing.durationSec <= 0L && v.durationSec > 0L)) {
+                merged[v.id] = v
+            }
+        }
+        return merged.values.sortedByDescending { it.uploadedAt ?: 0 }
     }
 }
 

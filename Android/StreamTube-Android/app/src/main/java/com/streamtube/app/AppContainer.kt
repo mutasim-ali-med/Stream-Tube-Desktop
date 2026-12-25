@@ -29,7 +29,7 @@ class AppContainer(val context: Context) {
     val youtube = YouTubeRepository()
     val account = com.streamtube.app.data.account.AccountRepository(secureStore(context))
     val library = LibraryRepository(db, settings)
-    val feed = FeedRepository(db, youtube)
+    val feed = FeedRepository(db, youtube, account)
     val sponsorBlock = SponsorBlock()
     val dislikes = ReturnYouTubeDislike()
     val deArrow = DeArrow()

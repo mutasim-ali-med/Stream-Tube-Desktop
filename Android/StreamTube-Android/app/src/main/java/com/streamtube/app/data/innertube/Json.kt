@@ -84,6 +84,17 @@ internal object J {
         else -> false
     }
 
+    fun isMembersOnly(v: JsonElement?): Boolean = when (v) {
+        is JsonObject -> v.any { (k, c) ->
+            ((k == "style" || k == "badgeStyle") && str(c).let { it == "BADGE_MEMBERS_ONLY" || it == "BADGE_STYLE_TYPE_MEMBERS_ONLY" }) ||
+                isMembersOnly(c)
+        }
+        is JsonArray -> v.any { isMembersOnly(it) }
+        else -> false
+    }
+
+    fun startsWithDigit(s: String): Boolean = arabicDigits(s.trimStart()).firstOrNull()?.isDigit() == true
+
     private fun thumbs(v: JsonElement?): List<JsonElement> = arr(v["thumbnails"] ?: v["sources"])
 
     /** The smallest thumbnail that still fills a phone-wide card, else the largest. */
@@ -114,10 +125,17 @@ internal object J {
 
     /** "1:02:03" -> 3723. */
     fun parseDuration(s: String?): Long? {
-        val t = s?.trim().orEmpty()
+        val t = arabicDigits(s ?: return null).filterNot { it.isWhitespace() || it.category == CharCategory.FORMAT }
         if (t.isEmpty()) return null
+        val parts = t.split(':')
+        if (parts.size !in 2..3) return null
         var total = 0L
-        for (p in t.split(':')) total = total * 60 + (p.trim().toLongOrNull() ?: return null)
+        for ((i, p) in parts.withIndex()) {
+            if (p.isEmpty()) return null
+            val n = p.toLongOrNull() ?: return null
+            if (n < 0 || (i > 0 && n >= 60)) return null
+            total = total * 60 + n
+        }
         return total
     }
 

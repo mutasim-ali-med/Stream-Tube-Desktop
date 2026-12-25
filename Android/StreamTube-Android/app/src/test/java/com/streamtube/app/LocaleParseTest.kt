@@ -124,4 +124,17 @@ class LocaleParseTest {
         assertEquals(now - 3 * 86_400_000L, J.parseRelativeTime("3 dagen geleden", now))
         assertEquals(now - 3 * 86_400_000L, J.parseRelativeTime("il y a 3 j", now))
     }
+
+    @Test fun parseDurationHandlesBidiArabicAndRejectsNonDurations() {
+        assertEquals(296L, J.parseDuration("4:56"))
+        assertEquals(3723L, J.parseDuration("1:02:03"))
+        assertEquals(7205L, J.parseDuration("120:05"))
+        assertEquals(754L, J.parseDuration("١٢:٣٤"))
+        assertEquals(571L, J.parseDuration("\u200E9:31\u200F"))
+        assertNull(J.parseDuration("2026"))
+        assertNull(J.parseDuration("LIVE"))
+        assertNull(J.parseDuration("1:75"))
+        assertNull(J.parseDuration(""))
+        assertNull(J.parseDuration(null))
+    }
 }

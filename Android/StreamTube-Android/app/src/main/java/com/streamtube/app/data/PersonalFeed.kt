@@ -24,6 +24,7 @@ class PersonalFeed(
     private val related: suspend (String) -> List<ContentItem> = { YouTubeWeb.related(it) },
     private val search: suspend (String) -> List<ContentItem>,
     private val random: Random = Random.Default,
+    private val ensureFeedFresh: (suspend () -> Unit)? = null,
 ) {
     private val seeds = ArrayDeque<String>()
     private val searches = ArrayDeque<String>()
@@ -84,18 +85,20 @@ class PersonalFeed(
         }
         val relatedJobs = seedIds.map { id -> async { runCatching { related(id) }.getOrDefault(emptyList()) } }
         val searchJobs = queries.map { q -> async { runCatching { search(q) }.getOrDefault(emptyList()) } }
-        val fresh = if (first) {
+        val freshJob = if (first) async {
+            if (ensureFeedFresh != null && account.signedIn) runCatching { ensureFeedFresh.invoke() }
             val cutoff = System.currentTimeMillis() - 14L * 86_400_000
             val avatars = db.subscriptions().list().associate { it.channelUrl to it.avatar }
             db.feed().latest(80).filter { it.uploadedAt > cutoff && it.channelUrl in avatars }.map { it.toVideo(avatars[it.channelUrl]) }
                 .shuffled(random).take(12)
-        } else emptyList()
+        } else null
 
         // Each source gives its best few; the newest watch's related videos lead.
         val pools = (relatedJobs.awaitAll() + searchJobs.awaitAll()).map { list ->
             val vids = list.filterIsInstance<VideoItem>().filter { usable(it) }
             (vids.take(4) + vids.drop(4).take(10).shuffled(random).take(4)).toMutableList()
         }.toMutableList()
+        val fresh = freshJob?.await().orEmpty()
         if (fresh.isNotEmpty()) pools.add(minOf(1, pools.size), fresh.filter { usable(it) }.toMutableList())
         val personal = roundRobin(pools)
         personal.filter { !it.isShort }.forEach { personalPool += it.id }
@@ -106,14 +109,21 @@ class PersonalFeed(
         val p = personal.iterator()
         // Two of the user's own picks, then one recommendation from the account, and so on.
         while (a.hasNext() || p.hasNext()) {
-            repeat(2) { if (p.hasNext()) p.next().let { merged.putIfAbsent(it.id, it) } }
-            if (a.hasNext()) a.next().let { merged.putIfAbsent(it.id, it) }
+            repeat(2) { if (p.hasNext()) putPreferDuration(merged, p.next()) }
+            if (a.hasNext()) putPreferDuration(merged, a.next())
         }
         shown += merged.keys
         merged.values.toList()
     }
 
     private fun usable(v: VideoItem) = v.id !in watched && v.id !in shown && !v.isUpcoming
+
+    private fun putPreferDuration(map: LinkedHashMap<String, VideoItem>, v: VideoItem) {
+        val existing = map[v.id]
+        if (existing == null || (existing.durationSec <= 0L && v.durationSec > 0L)) {
+            map[v.id] = v
+        }
+    }
 
     private fun roundRobin(pools: List<MutableList<VideoItem>>): List<VideoItem> {
         val out = LinkedHashMap<String, VideoItem>()
@@ -122,7 +132,7 @@ class PersonalFeed(
             progressed = false
             for (pool in pools) if (pool.isNotEmpty()) {
                 val v = pool.removeAt(0)
-                out.putIfAbsent(v.id, v)
+                putPreferDuration(out, v)
                 progressed = true
             }
         }
