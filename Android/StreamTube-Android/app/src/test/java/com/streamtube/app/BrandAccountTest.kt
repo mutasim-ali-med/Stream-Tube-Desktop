@@ -5,6 +5,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.streamtube.app.data.account.AccountInfo
 import com.streamtube.app.data.account.AccountRepository
 import com.streamtube.app.data.account.MemorySecureStore
 import com.streamtube.app.data.account.WebChannel
@@ -13,8 +14,11 @@ import com.streamtube.app.data.prefs.AppSettings
 import com.streamtube.app.ui.screens.account.ChannelPickerContent
 import com.streamtube.app.ui.screens.account.channelSubtitle
 import com.streamtube.app.ui.screens.account.isYouTubeLandingPage
+import com.streamtube.app.ui.screens.account.mergeChannels
 import com.streamtube.app.ui.screens.account.parseYtCfgProbe
+import com.streamtube.app.ui.screens.account.switchableChannelSubtitle
 import com.streamtube.app.ui.theme.StreamTubeTheme
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -242,5 +246,87 @@ class BrandAccountTest {
         assertEquals("105391234567890123456", picked?.pageId)
         compose.onNodeWithText("Switch on youtube.com instead").performClick()
         assertTrue(webSwitcherOpened)
+    }
+
+    @Test fun sameAccountMatchesByHandleThenName() {
+        assertTrue(AccountRepository.sameAccount(AccountInfo("Brand One", "@BrandOne"), AccountInfo("Different", "@brandone")))
+        assertFalse(AccountRepository.sameAccount(AccountInfo("Same Name", "@first"), AccountInfo("Same Name", "@second")))
+        assertTrue(AccountRepository.sameAccount(AccountInfo("My Channel"), AccountInfo("my channel")))
+        assertFalse(AccountRepository.sameAccount(AccountInfo("Channel A"), AccountInfo("Channel B")))
+    }
+
+    @Test fun multiTvAccountSwitchAndRemove() = runBlocking {
+        val brandA = AccountInfo("Brand A", "@branda")
+        val brandB = AccountInfo("Brand B", "@brandb")
+        val store = MemorySecureStore()
+        store.write(
+            """{"tv":{"accessToken":"t1","refreshToken":"r1","expiresAt":9999999999999,"account":{"name":"Brand A","handle":"@branda"}},"savedTv":[{"accessToken":"t2","refreshToken":"r2","expiresAt":9999999999999,"account":{"name":"Brand B","handle":"@brandb"}}]}"""
+        )
+        val repo = AccountRepository(store)
+        assertEquals(listOf(brandA, brandB), repo.tvAccounts.value)
+
+        repo.switchTvAccount(brandB)
+        assertEquals(brandB, repo.tv.value)
+        assertEquals(listOf(brandB, brandA), repo.tvAccounts.value)
+
+        val reloaded = AccountRepository(store)
+        assertEquals(brandB, reloaded.tv.value)
+        assertEquals(listOf(brandB, brandA), reloaded.tvAccounts.value)
+
+        reloaded.removeTvAccount(brandB)
+        assertEquals(brandA, reloaded.tv.value)
+        assertEquals(listOf(brandA), reloaded.tvAccounts.value)
+    }
+
+    @Test fun tvMatchesActiveChannelAndAutoSync() = runBlocking {
+        val tvOnlyStore = MemorySecureStore()
+        tvOnlyStore.write(
+            """{"tv":{"accessToken":"t1","refreshToken":"r1","expiresAt":9999999999999,"account":{"name":"Brand A","handle":"@branda"}}}"""
+        )
+        assertTrue(AccountRepository(tvOnlyStore).tvMatchesActiveChannel())
+
+        val store = MemorySecureStore()
+        val brandB = AccountInfo("Brand B", "@brandb")
+        store.write(
+            """{"tv":{"accessToken":"t1","refreshToken":"r1","expiresAt":9999999999999,"account":{"name":"Brand A","handle":"@branda"}},"savedTv":[{"accessToken":"t2","refreshToken":"r2","expiresAt":9999999999999,"account":{"name":"Brand B","handle":"@brandb"}}],"web":{"cookies":{"SAPISID":"a","SID":"b"},"pageId":"105391234567890123456","account":{"name":"Brand B","handle":"@brandb"}}}"""
+        )
+        val repo = AccountRepository(store)
+        assertFalse(repo.tvMatchesActiveChannel())
+        assertTrue(repo.selectMatchingTv(brandB))
+        assertTrue(repo.tvMatchesActiveChannel())
+        assertEquals(brandB, repo.tv.value)
+    }
+
+    @Test fun mergeChannelsCombinesWebAndTvAccounts() {
+        val webMain = WebChannel(name = "Personal", handle = "@main", pageId = null)
+        val webBrand = WebChannel(name = "Brand A", handle = "@branda", pageId = "105391234567890123456")
+        val tvBrand = AccountInfo("Brand A", "@branda")
+        val tvOther = AccountInfo("Other TV", "@othertv")
+
+        val dual = mergeChannels(
+            webChannels = listOf(webMain, webBrand),
+            activeWebPageId = webBrand.pageId,
+            activeWeb = AccountInfo("Brand A", "@branda"),
+            tvAccounts = listOf(tvBrand, tvOther),
+            activeTv = tvBrand,
+        )
+        assertEquals(3, dual.size)
+        assertEquals("@main · Main account · Google", switchableChannelSubtitle(dual[0]))
+        assertFalse(dual[0].isActive)
+        assertEquals("@branda · Brand account · Google + TV", switchableChannelSubtitle(dual[1]))
+        assertTrue(dual[1].isActive)
+        assertEquals("@othertv · TV sign-in", switchableChannelSubtitle(dual[2]))
+        assertFalse(dual[2].isActive)
+
+        val tvOnly = mergeChannels(
+            webChannels = emptyList(),
+            activeWebPageId = null,
+            activeWeb = null,
+            tvAccounts = listOf(tvBrand, tvOther),
+            activeTv = tvOther,
+        )
+        assertEquals(2, tvOnly.size)
+        assertFalse(tvOnly[0].isActive)
+        assertTrue(tvOnly[1].isActive)
     }
 }

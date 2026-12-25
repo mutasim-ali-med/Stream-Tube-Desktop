@@ -2,6 +2,7 @@ package com.streamtube.app.data.account
 
 import android.util.Log
 import com.streamtube.app.data.innertube.InnerTube
+import com.streamtube.app.data.innertube.InnerTubeAuth
 import com.streamtube.app.data.innertube.J
 import com.streamtube.app.data.net.Http
 import com.streamtube.app.data.prefs.SettingsRepository
@@ -60,7 +61,15 @@ class WatchReporter(
         }
     }
 
-    private val enabled: Boolean get() = settings.current.saveWatchHistory && account.tv.value != null
+    private val enabled: Boolean get() = settings.current.saveWatchHistory && account.signedIn
+
+    private fun channelKey(): String = when {
+        account.tvMatchesActiveChannel() && account.tv.value != null ->
+            "tv:${account.tv.value?.handle ?: account.tv.value?.name.orEmpty()}"
+        account.web.value != null ->
+            "web:${account.webPageId.value.orEmpty()}|${account.web.value?.name.orEmpty()}"
+        else -> ""
+    }
 
     /** A video started playing at [position] seconds. */
     fun begin(id: String, position: Double, length: Double) {
@@ -68,15 +77,17 @@ class WatchReporter(
         finish(null)
         videoId = id
         if (!enabled) return
+        val key = channelKey()
         startedAt = now()
         lastPing = startedAt
         from = position
         pings = 0
         playing = true
         enqueue {
-            val auth = account.tvAuth() ?: return@enqueue
-            val t = Tracking.start(auth.token, id, position, length)
-            if (videoId == id) tracker = t
+            val t = account.activeTvAuth()?.let { Tracking.start(it.token, id, position, length, key) }
+                ?: account.webAuth()?.let { Tracking.startWeb(it, id, position, length, key) }
+                ?: return@enqueue
+            if (videoId == id && channelKey() == key) tracker = t
         }
     }
 
@@ -108,8 +119,17 @@ class WatchReporter(
         pings++
         this.playing = playing
         enqueue {
-            val auth = account.tvAuth() ?: return@enqueue
-            Tracking.report(auth.token, t, r)
+            if (channelKey() != t.channelKey) return@enqueue
+            when (t.mode) {
+                Tracking.Mode.TV -> {
+                    val auth = account.activeTvAuth() ?: return@enqueue
+                    Tracking.report(auth.token, t, r)
+                }
+                Tracking.Mode.WEB -> {
+                    val auth = account.webAuth() ?: return@enqueue
+                    Tracking.reportWeb(auth, t, r)
+                }
+            }
         }
     }
 
@@ -135,8 +155,18 @@ internal object Tracking {
     const val TV5_VERSION = "5.20251120"
     const val TV5_UA = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1"
 
+    enum class Mode { TV, WEB }
+
     /** One playback being reported. [cpn] is the same for every ping of it. */
-    data class Tracker(val videoId: String, val playback: String, val watchtime: String, val cpn: String, val len: Double)
+    data class Tracker(
+        val videoId: String,
+        val playback: String,
+        val watchtime: String,
+        val cpn: String,
+        val len: Double,
+        val mode: Mode = Mode.TV,
+        val channelKey: String = "",
+    )
 
     /** The stretch watched since the last report: from [st] to [cmt], [rt] seconds after the start. */
     data class Report(val cmt: Double, val st: Double, val playing: Boolean, val rt: Double, val last: Boolean = false)
@@ -169,8 +199,8 @@ internal object Tracking {
         return path + "?" + pairs.joinToString("&") { "${it.first}=${it.second}" }
     }
 
-    /** Gets the tracking URLs as the account and sends the playback ping. [len]: the length the app knows. */
-    suspend fun start(token: String, videoId: String, position: Double, len: Double): Tracker {
+    /** Gets the tracking URLs as the TV account and sends the playback ping. [len]: the length the app knows. */
+    suspend fun start(token: String, videoId: String, position: Double, len: Double, channelKey: String = ""): Tracker {
         val r = tvPlayer(token, videoId)
         fun url(k: String) = J.s(r, "/playbackTracking/$k/baseUrl")?.let(::www)
         val status = J.s(r, "/playabilityStatus/status").orEmpty()
@@ -180,14 +210,44 @@ internal object Tracking {
             watchtime = url("videostatsWatchtimeUrl") ?: throw IOException("no watchtime tracking ($status)"),
             cpn = cpn(),
             len = J.s(r, "/videoDetails/lengthSeconds")?.toDoubleOrNull()?.takeIf { it > 0 } ?: len,
+            mode = Mode.TV,
+            channelKey = channelKey,
         )
         ping(token, t, t.playback, 0.0, listOf("cmt" to f3(position), "rtn" to "0", "state" to "playing"))
         return t
     }
 
-    /** Reports the stretch watched since the last report. */
+    /** Gets the tracking URLs as the Web brand account and sends the playback ping (fallback when TV token doesn't match). */
+    suspend fun startWeb(auth: InnerTubeAuth.Cookies, videoId: String, position: Double, len: Double, channelKey: String = ""): Tracker {
+        val r = InnerTube.call("player", InnerTube.Client.WEB, auth) {
+            put("videoId", videoId); put("contentCheckOk", true); put("racyCheckOk", true)
+        }
+        if (J.bool(J.at(r, "/responseContext/mainAppWebResponseContext/loggedOut")) == true) {
+            throw IOException("web session logged out")
+        }
+        fun url(k: String) = J.s(r, "/playbackTracking/$k/baseUrl")?.let(::www)
+        val status = J.s(r, "/playabilityStatus/status").orEmpty()
+        val t = Tracker(
+            videoId = videoId,
+            playback = url("videostatsPlaybackUrl") ?: throw IOException("no playback tracking ($status)"),
+            watchtime = url("videostatsWatchtimeUrl") ?: throw IOException("no watchtime tracking ($status)"),
+            cpn = cpn(),
+            len = J.s(r, "/videoDetails/lengthSeconds")?.toDoubleOrNull()?.takeIf { it > 0 } ?: len,
+            mode = Mode.WEB,
+            channelKey = channelKey,
+        )
+        pingWeb(auth, t, t.playback, 0.0, listOf("cmt" to f3(position), "rtn" to "0", "state" to "playing"))
+        return t
+    }
+
+    /** Reports the stretch watched since the last report (TV sign-in). */
     suspend fun report(token: String, t: Tracker, r: Report) {
         ping(token, t, t.watchtime, r.rt, watchtimeFields(r))
+    }
+
+    /** Reports the stretch watched since the last report (Web brand account). */
+    suspend fun reportWeb(auth: InnerTubeAuth.Cookies, t: Tracker, r: Report) {
+        pingWeb(auth, t, t.watchtime, r.rt, watchtimeFields(r))
     }
 
     fun watchtimeFields(r: Report): List<Pair<String, String>> {
@@ -246,6 +306,30 @@ internal object Tracking {
             .build()
         fun send(): Int = Http.client.newCall(req).execute().use { it.code }
         // One retry on a server error, as the desktop app.
+        val status = runCatching { send() }.getOrNull()?.takeIf { it < 500 } ?: send()
+        if (status !in 200..299) throw IOException("stats answered HTTP $status")
+    }
+
+    private suspend fun pingWeb(auth: InnerTubeAuth.Cookies, t: Tracker, base: String, rt: Double, fields: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
+        if (!isYouTube(base)) throw IOException("unexpected stats host")
+        val all = listOf(
+            "ver" to "2", "cpn" to t.cpn, "c" to "WEB", "cver" to InnerTube.WEB_VERSION, "cplayer" to "UNIPLAYER",
+            "cplatform" to "DESKTOP", "cbr" to "Chrome", "cbrver" to "140.0.0.0", "cos" to "Windows", "cosver" to "10.0",
+            "fs" to "0", "volume" to "100", "muted" to "0", "lact" to "1200", "len" to f3(t.len), "rt" to f3(rt),
+        ) + fields
+        val req = Request.Builder().url(statsUrl(base, all))
+            .header("User-Agent", Http.BROWSER_UA)
+            .header("Cookie", auth.cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+            .apply {
+                InnerTube.sapisidHash(auth.cookies)?.let { header("Authorization", it) }
+                header("X-Origin", InnerTube.ORIGIN)
+                header("X-Goog-AuthUser", auth.sessionIndex.coerceAtLeast(0).toString())
+                auth.pageId?.takeIf { InnerTube.isValidPageId(it) }?.let { header("X-Goog-PageId", it) }
+            }
+            .header("Referer", "https://www.youtube.com/watch?v=${t.videoId}")
+            .header("Origin", InnerTube.ORIGIN)
+            .build()
+        fun send(): Int = Http.client.newCall(req).execute().use { it.code }
         val status = runCatching { send() }.getOrNull()?.takeIf { it < 500 } ?: send()
         if (status !in 200..299) throw IOException("stats answered HTTP $status")
     }

@@ -141,7 +141,7 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            combine(c.account.web, c.account.webPageId) { w, pid -> w?.name to pid }
+            combine(c.account.web, c.account.webPageId, c.account.tv) { w, pid, t -> Triple(w?.name, pid, t?.name) }
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {

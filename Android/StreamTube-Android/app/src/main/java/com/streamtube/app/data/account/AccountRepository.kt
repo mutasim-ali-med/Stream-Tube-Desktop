@@ -71,7 +71,11 @@ private data class WebSession(
 )
 
 @Serializable
-private data class Stored(val tv: TvSession? = null, val web: WebSession? = null)
+private data class Stored(
+    val tv: TvSession? = null,
+    val web: WebSession? = null,
+    val savedTv: List<TvSession> = emptyList(),
+)
 
 /**
  * The two ways of signing in that the desktop app offers:
@@ -88,6 +92,10 @@ class AccountRepository(private val store: SecureStore) {
     /** The TV sign-in's account, or null when signed out. */
     val tv: StateFlow<AccountInfo?> = _tv.asStateFlow()
 
+    private val _tvAccounts = MutableStateFlow(allTvAccounts(stored))
+    /** Every TV sign-in channel saved on this device, active one first. */
+    val tvAccounts: StateFlow<List<AccountInfo>> = _tvAccounts.asStateFlow()
+
     private val _web = MutableStateFlow(stored.web?.account)
     /** The browser session's account, or null when not connected. */
     val web: StateFlow<AccountInfo?> = _web.asStateFlow()
@@ -101,18 +109,60 @@ class AccountRepository(private val store: SecureStore) {
     /** The account to show: the browser session's, else the TV sign-in's. */
     val account: kotlinx.coroutines.flow.Flow<AccountInfo?> = kotlinx.coroutines.flow.combine(_web, _tv) { w, t -> w ?: t }
 
-    /** For comments: the browser session (what youtube.com itself uses), else the TV sign-in. */
-    suspend fun commentAuth(): InnerTubeAuth? = webAuth() ?: tvAuth()
+    /** Whether the active TV token belongs to the active channel (always true in TV-only mode). */
+    fun tvMatchesActiveChannel(): Boolean {
+        val t = stored.tv?.account ?: return false
+        val w = stored.web?.account ?: return true
+        return sameAccount(t, w)
+    }
+
+    /** TV bearer token only when it matches the active channel (prevents acting on the wrong brand account). */
+    suspend fun activeTvAuth(): InnerTubeAuth.Bearer? = if (tvMatchesActiveChannel()) tvAuth() else null
+
+    /** For comments: the browser session (what youtube.com itself uses), else the matching TV sign-in. */
+    suspend fun commentAuth(): InnerTubeAuth? = webAuth() ?: activeTvAuth()
+
+    private fun allTvAccounts(s: Stored): List<AccountInfo> = (listOfNotNull(s.tv) + s.savedTv).map { it.account }
+
+    private fun Stored.withActivatedTv(next: TvSession): Stored {
+        val others = (listOfNotNull(tv) + savedTv)
+            .filterNot { it.refreshToken == next.refreshToken || sameAccount(it.account, next.account) }
+        return copy(tv = next, savedTv = others)
+    }
+
+    private fun Stored.withMatchingTv(target: AccountInfo): Stored {
+        val cur = tv
+        if (cur != null && sameAccount(cur.account, target)) return this
+        val idx = savedTv.indexOfFirst { sameAccount(it.account, target) }
+        if (idx < 0) return this
+        val chosen = savedTv[idx]
+        val others = buildList {
+            if (cur != null) add(cur)
+            savedTv.forEachIndexed { i, s -> if (i != idx) add(s) }
+        }
+        return copy(tv = chosen, savedTv = others)
+    }
 
     private fun load(): Stored = runCatching { store.read()?.let { InnerTube.json.decodeFromString(Stored.serializer(), it) } }.getOrNull() ?: Stored()
 
     private fun save(s: Stored) {
         stored = s
         // If the Keystore refuses (rare, e.g. during a lock-screen change) the sign-in lasts until the app closes.
-        runCatching { store.write(if (s.tv == null && s.web == null) null else InnerTube.json.encodeToString(Stored.serializer(), s)) }
+        runCatching {
+            store.write(if (s.tv == null && s.web == null && s.savedTv.isEmpty()) null else InnerTube.json.encodeToString(Stored.serializer(), s))
+        }
         _tv.value = s.tv?.account
+        _tvAccounts.value = allTvAccounts(s)
         _web.value = s.web?.account
         _webPageId.value = s.web?.pageId
+    }
+
+    /** Switches the active TV sign-in to a saved entry matching [target] if one exists. */
+    internal suspend fun selectMatchingTv(target: AccountInfo): Boolean = lock.withLock {
+        val next = stored.withMatchingTv(target)
+        if (next === stored) return@withLock stored.tv?.account?.let { sameAccount(it, target) } == true
+        save(next)
+        true
     }
 
     // ─────────────── TV sign-in (device flow) ───────────────
@@ -155,7 +205,8 @@ class AccountRepository(private val store: SecureStore) {
         val refresh = J.str(v["refresh_token"])?.takeIf { it.isNotEmpty() } ?: throw IOException("Sign-in failed: no refresh token")
         val expiresAt = now() + ((J.long(v["expires_in"]) ?: 3600) - 60) * 1000
         val account = runCatching { fetchTvAccount(access) }.getOrDefault(AccountInfo("YouTube account"))
-        lock.withLock { save(stored.copy(tv = TvSession(access, refresh, expiresAt, account))) }
+        lock.withLock { save(stored.withActivatedTv(TvSession(access, refresh, expiresAt, account))) }
+        syncWebToAccount(account)
         return PollResult.Approved(account)
     }
 
@@ -179,13 +230,62 @@ class AccountRepository(private val store: SecureStore) {
             return@withLock InnerTubeAuth.Bearer(token)
         }
         // The grant was revoked from the Google account page.
-        if (status == 400 || status == 401) save(stored.copy(tv = null))
+        if (status == 400 || status == 401) {
+            save(stored.copy(tv = stored.savedTv.firstOrNull(), savedTv = stored.savedTv.drop(1)))
+        }
         null
     }
 
+    /** Switches the active TV sign-in to another saved brand account/channel, syncing Google Web if linked. */
+    suspend fun switchTvAccount(target: AccountInfo): AccountInfo {
+        val activated = lock.withLock {
+            val all = listOfNotNull(stored.tv) + stored.savedTv
+            val chosen = all.firstOrNull { sameAccount(it.account, target) }
+                ?: throw IOException("TV sign-in not found for ${target.name}")
+            save(stored.withActivatedTv(chosen))
+            chosen.account
+        }
+        syncWebToAccount(activated)
+        return activated
+    }
+
+    /** Removes and revokes one saved TV sign-in channel. */
+    suspend fun removeTvAccount(target: AccountInfo) {
+        val removedTokens = lock.withLock {
+            val cur = stored.tv
+            val all = listOfNotNull(cur) + stored.savedTv
+            val removed = all.filter { sameAccount(it.account, target) }
+            if (removed.isEmpty()) return@withLock emptyList()
+            val remaining = all.filterNot { sameAccount(it.account, target) }
+            val nextTv = if (cur != null && !sameAccount(cur.account, target)) cur else remaining.firstOrNull()
+            val nextSaved = remaining.filterNot { nextTv != null && it.refreshToken == nextTv.refreshToken && sameAccount(it.account, nextTv.account) }
+            save(stored.copy(tv = nextTv, savedTv = nextSaved))
+            removed.map { it.refreshToken }
+        }
+        removedTokens.forEach { revoke(it) }
+    }
+
     suspend fun signOutTv() {
-        val refresh = lock.withLock { stored.tv?.refreshToken.also { save(stored.copy(tv = null)) } }
-        refresh?.let { revoke(it) }
+        val tokens = lock.withLock {
+            (listOfNotNull(stored.tv) + stored.savedTv).map { it.refreshToken }.also {
+                save(stored.copy(tv = null, savedTv = emptyList()))
+            }
+        }
+        tokens.forEach { revoke(it) }
+    }
+
+    private suspend fun syncWebToAccount(target: AccountInfo) {
+        val w = lock.withLock { stored.web } ?: return
+        if (sameAccount(w.account, target)) return
+        runCatching {
+            val channels = listWebChannels(w.cookies, w.sessionIndex)
+            val match = channels.firstOrNull { ch ->
+                sameAccount(AccountInfo(ch.name, ch.handle, ch.avatar), target)
+            }
+            if (match != null && match.pageId != w.pageId) {
+                connectWeb(w.cookies, match.pageId, w.sessionIndex, fallback = match)
+            }
+        }
     }
 
     private suspend fun fetchTvAccount(token: String): AccountInfo {
@@ -246,7 +346,7 @@ class AccountRepository(private val store: SecureStore) {
             handle = J.optText(header["channelHandle"]) ?: fallback?.handle,
             avatar = J.bestThumb(header["accountPhoto"]) ?: fallback?.avatar,
         )
-        lock.withLock { save(stored.copy(web = WebSession(cookies, validId, account, slot))) }
+        lock.withLock { save(stored.copy(web = WebSession(cookies, validId, account, slot)).withMatchingTv(account)) }
         return account
     }
 
@@ -254,9 +354,9 @@ class AccountRepository(private val store: SecureStore) {
 
     // ─────────────── account actions ───────────────
 
-    /** The best sign-in for reading the account: the TV sign-in, else the browser session. */
+    /** The best sign-in for reading the account: the matching TV sign-in, else the browser session. */
     private suspend fun reader(): Pair<InnerTube.Client, InnerTubeAuth>? =
-        tvAuth()?.let { InnerTube.Client.TV to it } ?: webAuth()?.let { InnerTube.Client.WEB to it }
+        activeTvAuth()?.let { InnerTube.Client.TV to it } ?: webAuth()?.let { InnerTube.Client.WEB to it }
 
     /** kind: "like", "dislike" or "removelike". */
     suspend fun rate(videoId: String, kind: String) {
@@ -286,7 +386,7 @@ class AccountRepository(private val store: SecureStore) {
                 if (params != null) add(Triple(InnerTube.Client.WEB, w, params))
                 add(Triple(InnerTube.Client.WEB, w, built))
             }
-            tvAuth()?.let { t -> add(Triple(InnerTube.Client.TV, t, built)) }
+            activeTvAuth()?.let { t -> add(Triple(InnerTube.Client.TV, t, built)) }
         }.distinct()
         if (attempts.isEmpty()) throw IOException("Sign in to chat")
         var last: Exception? = null
@@ -329,13 +429,13 @@ class AccountRepository(private val store: SecureStore) {
         return ItemPage(page.items.filter { it is VideoItem && !it.isShort && it.channelName.isNotEmpty() }, page.continuation)
     }
 
-    /** History is read from the browser session when there is one (what youtube.com shows), else the TV sign-in. */
+    /** History is read from the browser session when there is one (what youtube.com shows), else the matching TV sign-in. */
     private suspend fun historyReader(): Pair<InnerTube.Client, InnerTubeAuth>? =
-        webAuth()?.let { InnerTube.Client.WEB to it } ?: tvAuth()?.let { InnerTube.Client.TV to it }
+        webAuth()?.let { InnerTube.Client.WEB to it } ?: activeTvAuth()?.let { InnerTube.Client.TV to it }
 
     /** The channels the account follows (the per-channel tabs of the TV subscriptions page). */
     suspend fun subscribedChannels(): List<ChannelItem> {
-        val auth = tvAuth()
+        val auth = activeTvAuth()
         if (auth != null) {
             val r = InnerTube.call("browse", InnerTube.Client.TV, auth) { put("browseId", "FEsubscriptions") }
             val out = LinkedHashMap<String, ChannelItem>()
@@ -377,7 +477,7 @@ class AccountRepository(private val store: SecureStore) {
      * offers them as the suggestions for an empty query when the request is signed in.
      */
     suspend fun searchHistory(): List<String> = withContext(Dispatchers.IO) {
-        val tv = tvAuth()
+        val tv = activeTvAuth()
         val web = if (tv == null) webAuth() else null
         if (tv == null && web == null) return@withContext emptyList()
         val hl = java.net.URLEncoder.encode(InnerTube.language, "UTF-8")
@@ -438,6 +538,16 @@ class AccountRepository(private val store: SecureStore) {
 
         fun hasLogin(c: Map<String, String>) =
             (c.containsKey("SAPISID") || c.containsKey("__Secure-3PAPISID")) && (c.containsKey("SID") || c.containsKey("__Secure-3PSID"))
+
+        /** Matches two [AccountInfo] entries representing the same channel/brand account. */
+        internal fun sameAccount(a: AccountInfo, b: AccountInfo): Boolean {
+            val h1 = a.handle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val h2 = b.handle?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            if (h1 != null && h2 != null) return h1 == h2
+            val n1 = a.name.trim().lowercase()
+            val n2 = b.name.trim().lowercase()
+            return n1.isNotEmpty() && n1 == n2
+        }
 
         /** Parses YouTube's `account/accounts_list` response into selectable channels for the active Google login. */
         internal fun parseWebChannels(r: JsonObject): List<WebChannel> {
