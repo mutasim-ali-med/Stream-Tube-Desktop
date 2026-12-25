@@ -1,8 +1,10 @@
 package com.streamtube.app
 
 import androidx.test.core.app.ApplicationProvider
+import com.streamtube.app.data.FeedRepository
 import com.streamtube.app.data.LibraryRepository
 import com.streamtube.app.data.PersonalFeed
+import com.streamtube.app.data.YouTubeRepository
 import com.streamtube.app.data.account.AccountInfo
 import com.streamtube.app.data.account.AccountRepository
 import com.streamtube.app.data.account.AccountSync
@@ -14,6 +16,7 @@ import com.streamtube.app.data.innertube.InnerTube
 import com.streamtube.app.data.innertube.Items
 import com.streamtube.app.data.model.ChannelItem
 import com.streamtube.app.data.model.VideoItem
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -205,5 +208,30 @@ class AccountSyncTest {
         assertTrue(AccountSync.shouldReplaceForChannel(replace = true, activeHash = hashA, lastInMemoryHash = hashA, persistedHash = hashA))
         assertFalse(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashA, lastInMemoryHash = null, persistedHash = hashA))
         assertFalse(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashA, lastInMemoryHash = hashA, persistedHash = ""))
+    }
+
+    @Test fun personalFeedAndFeedRepositoryIgnoreUnsubscribedFeedRows() = runBlocking {
+        val brandA = ChannelItem("https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa", "UCaaaaaaaaaaaaaaaaaaaaaa", "Brand A", null)
+        val brandB = ChannelItem("https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb", "UCbbbbbbbbbbbbbbbbbbbbbb", "Brand B", null)
+        val now = System.currentTimeMillis()
+        lib.subscribe(brandB)
+        db.feed().upsert(
+            listOf(
+                FeedVideo("vidA", brandA.url, "Brand A", "Stale Brand A Video", "", 120, 100, now, false),
+                FeedVideo("vidB", brandB.url, "Brand B", "Active Brand B Video", "", 120, 100, now - 1000, false),
+            )
+        )
+
+        val repoFeed = FeedRepository(db, YouTubeRepository()).feed.first()
+        assertEquals(listOf("vidB"), repoFeed.map { it.id })
+
+        val personalFirst = PersonalFeed(
+            db, AccountRepository(MemorySecureStore()),
+            related = { emptyList() }, search = { emptyList() }, random = Random(1),
+        ).first().filterIsInstance<VideoItem>()
+        assertEquals(listOf("vidB"), personalFirst.map { it.id })
+
+        db.feed().pruneUnsubscribed()
+        assertEquals(listOf("vidB"), db.feed().latest(10).map { it.videoId })
     }
 }

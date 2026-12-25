@@ -65,11 +65,33 @@ class CommentsController(private val scope: CoroutineScope, private val c: AppCo
     /** The order the list was read in (Timed reads the Top order). */
     private var listOrder = CommentSort.Top
 
+    fun cancel() {
+        job?.cancel()
+        timedJob?.cancel()
+    }
+
     fun load(refresh: Boolean = false) {
         val s = _state.value
         if (!refresh && (s.loaded || s.loading)) return
         job?.cancel()
-        _state.update { it.copy(loading = it.items.isEmpty(), error = null, moreError = null, signedIn = c.account.signedIn) }
+        if (refresh) {
+            timedJob?.cancel()
+            createParams = null
+            sortTop = null
+            sortNew = null
+            next = null
+            listAuth = null
+            _replies.value = emptyMap()
+        }
+        _state.update {
+            it.copy(
+                loading = it.items.isEmpty(),
+                error = null,
+                moreError = null,
+                signedIn = c.account.signedIn,
+                canComment = if (refresh) false else it.canComment,
+            )
+        }
         job = scope.launch {
             try {
                 val auth = c.account.commentAuth()
@@ -227,7 +249,14 @@ class CommentsController(private val scope: CoroutineScope, private val c: AppCo
 
     // ─────────────── writing ───────────────
 
-    private suspend fun writer(): InnerTubeAuth = listAuth ?: c.account.commentAuth() ?: throw java.io.IOException("Sign in to comment")
+    private suspend fun writer(): InnerTubeAuth {
+        val current = c.account.commentAuth() ?: throw java.io.IOException("Sign in to comment")
+        val loaded = listAuth
+        if (loaded != null && loaded != current) {
+            throw java.io.IOException("Account changed — reload comments to post")
+        }
+        return loaded ?: current
+    }
 
     /** Posts a top-level comment and shows it first. */
     suspend fun post(text: String) {

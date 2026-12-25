@@ -50,6 +50,7 @@ class FeedRepository(
                 }
             }
         }.awaitAll()
+        db.feed().pruneUnsubscribed()
         db.feed().pruneOlderThan(System.currentTimeMillis() - 120L * 86_400_000)
         lastRefresh = System.currentTimeMillis()
         failed.get()

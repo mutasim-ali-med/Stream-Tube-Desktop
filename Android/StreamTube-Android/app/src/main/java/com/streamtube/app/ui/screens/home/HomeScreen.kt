@@ -45,6 +45,7 @@ import com.streamtube.app.AppContainer
 import com.streamtube.app.data.ContentFilter
 import com.streamtube.app.data.Kiosk
 import com.streamtube.app.data.SearchFilter
+import com.streamtube.app.data.account.AccountSync
 import com.streamtube.app.data.model.ContentItem
 import com.streamtube.app.data.model.PagedResult
 import com.streamtube.app.data.model.VideoItem
@@ -64,6 +65,7 @@ import com.streamtube.app.ui.components.StateMessage
 import com.streamtube.app.ui.components.VideoCard
 import com.streamtube.app.ui.components.VideoCardSkeleton
 import com.streamtube.app.ui.components.ThickDivider
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import androidx.lifecycle.repeatOnLifecycle
@@ -73,6 +75,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 
@@ -139,21 +142,35 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         search = { q -> c.youtube.search(q, SearchFilter.Videos).items },
     )
 
+    private var recentFollowJob: Job? = null
+
+    private fun refreshPersonalTabs() {
+        val forYouPager = pagers[HomeTab.ForYou]
+        val recentPager = pagers[HomeTab.Recent]
+        val forYouLoaded = forYouPager?.state?.value?.loaded == true
+        val recentLoaded = recentPager?.state?.value?.loaded == true
+        if (forYouLoaded) forYouPager?.load(refresh = true)
+        if (recentLoaded) recentPager?.load(refresh = true)
+        if (forYouPager != null && recentPager != null && forYouLoaded && recentLoaded) {
+            recentFollowJob?.cancel()
+            recentFollowJob = viewModelScope.launch {
+                forYouPager.state.first { !it.refreshing && !it.loading }
+                recentPager.load(refresh = true)
+            }
+        }
+    }
+
     init {
         viewModelScope.launch {
-            combine(c.account.web, c.account.webPageId, c.account.tv) { w, pid, t -> Triple(w?.name, pid, t?.name) }
+            combine(c.account.web, c.account.webPageId, c.account.tv) { w, pid, t ->
+                AccountSync.channelKey(w, pid, t)
+            }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
-                    val pager = pagers[HomeTab.ForYou]
-                    if (pager?.state?.value?.loaded == true) pager.load(refresh = true)
-                }
+                .collect { refreshPersonalTabs() }
         }
         viewModelScope.launch {
-            c.accountSync.results.collect {
-                val pager = pagers[HomeTab.ForYou]
-                if (pager?.state?.value?.loaded == true) pager.load(refresh = true)
-            }
+            c.accountSync.results.collect { refreshPersonalTabs() }
         }
     }
 
@@ -179,9 +196,9 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private suspend fun forYou(): List<ContentItem> {
         val s = c.settings.current
         if (s.homeFeed == "subscriptions") {
-            val feed = c.db.feed().latest(200)
+            val avatars = c.db.subscriptions().list().associate { it.channelUrl to it.avatar }
+            val feed = c.db.feed().latest(200).filter { it.channelUrl in avatars }
             if (feed.isNotEmpty()) {
-                val avatars = c.db.subscriptions().list().associate { it.channelUrl to it.avatar }
                 return feed.map { it.toVideo(avatars[it.channelUrl]) }
             }
         }
@@ -210,8 +227,13 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private suspend fun recent(): List<ContentItem> {
         val cutoff = System.currentTimeMillis() - 14L * 86_400_000
         val avatars = c.db.subscriptions().list().associate { it.channelUrl to it.avatar }
-        val fromFeed = c.db.feed().latest(300).filter { it.uploadedAt >= cutoff }.map { it.toVideo(avatars[it.channelUrl]) }
-        val fromHome = pager(HomeTab.ForYou).state.value.items.filterIsInstance<VideoItem>().filter { (it.uploadedAt ?: 0) >= cutoff }
+        val fromFeed = c.db.feed().latest(300).filter { it.uploadedAt >= cutoff && it.channelUrl in avatars }.map { it.toVideo(avatars[it.channelUrl]) }
+        val forYouState = pagers[HomeTab.ForYou]?.state?.value
+        val fromHome = if (forYouState != null && !forYouState.refreshing && !forYouState.loading) {
+            forYouState.items.filterIsInstance<VideoItem>().filter { (it.uploadedAt ?: 0) >= cutoff }
+        } else {
+            emptyList()
+        }
         return (fromFeed + fromHome).distinctBy { it.id }.sortedByDescending { it.uploadedAt ?: 0 }
     }
 }

@@ -3,6 +3,7 @@ package com.streamtube.app.ui.screens.watch
 import com.streamtube.app.AppContainer
 import com.streamtube.app.data.innertube.ChatMessage
 import com.streamtube.app.data.innertube.ChatTokens
+import com.streamtube.app.data.innertube.InnerTubeAuth
 import com.streamtube.app.data.innertube.LiveChat
 import com.streamtube.app.ui.describe
 import kotlinx.coroutines.CancellationException
@@ -35,6 +36,7 @@ class LiveChatController(
     val state: StateFlow<LiveChatState> = _state.asStateFlow()
     private var tokens: ChatTokens? = null
     private var sendParams: String? = null
+    private var sessionAuth: InnerTubeAuth? = null
     private var ownerId: String? = null
     private var job: Job? = null
 
@@ -43,6 +45,10 @@ class LiveChatController(
         job = scope.launch {
             try {
                 var auth = c.account.webAuth()
+                if (tokens != null && sessionAuth != auth) {
+                    tokens = null
+                    sendParams = null
+                }
                 val t = tokens ?: run {
                     val fetched = try {
                         LiveChat.tokens(videoId, auth)
@@ -52,10 +58,16 @@ class LiveChatController(
                             LiveChat.tokens(videoId)
                         } else throw e
                     }
-                    fetched.also { tokens = it }
+                    fetched.also {
+                        tokens = it
+                        sessionAuth = auth
+                    }
                 }
                 if (t == null) { _state.update { it.copy(loading = false, unavailable = true) }; return@launch }
-                t.sendParams?.let { sendParams = it }
+                t.sendParams?.let {
+                    sendParams = it
+                    sessionAuth = auth
+                }
                 var token: String? = if (_state.value.top) t.top else t.all
                 var failures = 0
                 while (token != null) {
@@ -74,7 +86,10 @@ class LiveChatController(
                         if (++failures >= 4) throw e
                         delay(3000L * failures); continue
                     }
-                    batch.sendParams?.let { sendParams = it }
+                    batch.sendParams?.let {
+                        sendParams = it
+                        sessionAuth = auth
+                    }
                     if (batch.messages.isNotEmpty()) _state.update { s ->
                         val seen = s.messages.mapTo(HashSet()) { it.id }
                         s.copy(messages = (s.messages + batch.messages.filter { it.id.isEmpty() || seen.add(it.id) }).takeLast(MAX), loading = false, error = null)
@@ -107,11 +122,13 @@ class LiveChatController(
             // youtube.com's own params for this account: YouTube rejects the hand-built ones
             // ("Precondition check failed") on most streams. Read them again when the chat
             // was opened signed out, or its first reads didn't carry them.
-            if (web != null && sendParams == null) {
+            if (web != null && (sendParams == null || sessionAuth != web)) {
+                sendParams = null
                 val fresh = runCatching { LiveChat.tokens(videoId, web) }.getOrNull()
                 fresh?.channelId?.let { ownerId = it }
                 sendParams = fresh?.sendParams
                     ?: fresh?.let { f -> runCatching { LiveChat.poll(f.top, web).sendParams }.getOrNull() }
+                sessionAuth = if (sendParams != null) web else null
             }
             val channelId = channelId() ?: return "Couldn't find the stream's channel"
             c.account.sendLiveChat(channelId, videoId, text.trim(), sendParams); null

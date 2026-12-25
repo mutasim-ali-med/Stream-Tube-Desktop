@@ -92,6 +92,7 @@ import coil3.compose.AsyncImage
 import com.streamtube.app.AppContainer
 import com.streamtube.app.data.ContentFilter
 import com.streamtube.app.data.SearchFilter
+import com.streamtube.app.data.account.AccountSync
 import com.streamtube.app.data.model.Comment
 import com.streamtube.app.data.model.VideoDetails
 import com.streamtube.app.data.model.VideoItem
@@ -112,10 +113,15 @@ import androidx.compose.ui.platform.LocalResources
 import com.streamtube.app.ui.theme.OverVideoTheme
 import com.streamtube.app.util.Format
 import com.streamtube.app.util.speed
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -129,6 +135,8 @@ class ShortsViewModel(private val c: AppContainer, session: ShortsSession?) : Vi
     val error: StateFlow<String?> = _error.asStateFlow()
     val startIndex = session?.start ?: 0
     private var extending = false
+    private var loadJob: Job? = null
+    private var extendJob: Job? = null
     /** YouTube's own Shorts sequence: where it continues, and the Short it follows on from. */
     private var token: String? = null
     private var seed: String? = session?.list?.getOrNull(session.start)?.id
@@ -137,13 +145,31 @@ class ShortsViewModel(private val c: AppContainer, session: ShortsSession?) : Vi
     private var page = startIndex
 
     init {
-        if (session == null) loadInitial()
+        if (session == null) {
+            loadInitial()
+            viewModelScope.launch {
+                combine(c.account.web, c.account.webPageId, c.account.tv) { w, pid, t ->
+                    AccountSync.channelKey(w, pid, t)
+                }.distinctUntilChanged().drop(1).collect { resetAndReload() }
+            }
+        }
+    }
+
+    private fun resetAndReload() {
+        extendJob?.cancel()
+        extending = false
+        token = null
+        seed = null
+        page = 0
+        _items.value = emptyList()
+        loadInitial()
     }
 
     fun loadInitial() {
+        loadJob?.cancel()
         _loading.value = true
         _error.value = null
-        viewModelScope.launch {
+        loadJob = viewModelScope.launch {
             try {
                 val list = fetch()
                 if (list.isEmpty()) {
@@ -154,10 +180,12 @@ class ShortsViewModel(private val c: AppContainer, session: ShortsSession?) : Vi
                 } else {
                     _items.value = list
                 }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _error.value = com.streamtube.app.ui.describe(e)
             } finally {
-                _loading.value = false
+                if (coroutineContext[Job] === loadJob) _loading.value = false
             }
         }
     }
@@ -195,7 +223,7 @@ class ShortsViewModel(private val c: AppContainer, session: ShortsSession?) : Vi
         page = index
         if (extending || index < list.size - 4) return
         extending = true
-        viewModelScope.launch {
+        extendJob = viewModelScope.launch {
             try {
                 var more = runCatching { fetch() }.getOrDefault(emptyList())
                 if (more.isEmpty()) {
@@ -203,8 +231,12 @@ class ShortsViewModel(private val c: AppContainer, session: ShortsSession?) : Vi
                     if (anchor != null) more = c.youtube.video(anchor.id).related.filterIsInstance<VideoItem>().filter { it.isShort }
                 }
                 _items.update { cur -> (cur + more).distinctBy { it.id } }
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
-            } finally { extending = false }
+            } finally {
+                if (coroutineContext[Job] === extendJob) extending = false
+            }
         }
     }
 
@@ -699,7 +731,12 @@ private fun RailButton(icon: ImageVector, label: String, active: Boolean = false
 @Composable
 private fun ShortsComments(c: AppContainer, video: VideoItem, onDismiss: () -> Unit) {
     val scope = rememberCoroutineScope()
-    val ctrl = remember(video.id) { com.streamtube.app.ui.screens.comments.CommentsController(scope, c, video.id) }
+    val web by c.account.web.collectAsState()
+    val pageId by c.account.webPageId.collectAsState()
+    val tv by c.account.tv.collectAsState()
+    val accountKey = AccountSync.channelKey(web, pageId, tv)
+    val ctrl = remember(video.id, accountKey) { com.streamtube.app.ui.screens.comments.CommentsController(scope, c, video.id) }
+    DisposableEffect(ctrl) { onDispose { ctrl.cancel() } }
     val state by ctrl.state.collectAsState()
     val actions = LocalActions.current
     val onLink: (String) -> Unit = { if (!actions.handleLink(it)) actions.openUrl(it) }

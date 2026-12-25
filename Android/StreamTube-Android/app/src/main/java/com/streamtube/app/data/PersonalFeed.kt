@@ -87,7 +87,7 @@ class PersonalFeed(
         val fresh = if (first) {
             val cutoff = System.currentTimeMillis() - 14L * 86_400_000
             val avatars = db.subscriptions().list().associate { it.channelUrl to it.avatar }
-            db.feed().latest(80).filter { it.uploadedAt > cutoff }.map { it.toVideo(avatars[it.channelUrl]) }
+            db.feed().latest(80).filter { it.uploadedAt > cutoff && it.channelUrl in avatars }.map { it.toVideo(avatars[it.channelUrl]) }
                 .shuffled(random).take(12)
         } else emptyList()
 

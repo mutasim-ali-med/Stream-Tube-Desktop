@@ -6,6 +6,7 @@ import com.streamtube.app.AppContainer
 import com.streamtube.app.data.CallToAction
 import com.streamtube.app.data.CallsToAction
 import com.streamtube.app.data.Rating
+import com.streamtube.app.data.account.AccountSync
 import com.streamtube.app.data.db.AppDatabase
 import com.streamtube.app.data.prefs.K
 import com.streamtube.app.data.services.Votes
@@ -31,6 +32,9 @@ import kotlinx.coroutines.launch
 class WatchViewModel(private val c: AppContainer) : ViewModel() {
     private val videoId = c.player.state.map { it.current?.id }.distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    private val accountKey = combine(c.account.web, c.account.webPageId, c.account.tv) { w, pid, t ->
+        AccountSync.channelKey(w, pid, t)
+    }.distinctUntilChanged()
 
     private val _votes = MutableStateFlow<Votes?>(null)
     val votes: StateFlow<Votes?> = _votes.asStateFlow()
@@ -66,19 +70,28 @@ class WatchViewModel(private val c: AppContainer) : ViewModel() {
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
     init {
+        var lastVideoId: String? = null
         viewModelScope.launch {
-            videoId.collect { id ->
-                _votes.value = null
-                _endScreen.value = emptyList()
+            combine(videoId, accountKey) { id, key -> id to key }.distinctUntilChanged().collect { (id, _) ->
+                val videoChanged = id != lastVideoId
+                lastVideoId = id
+                if (videoChanged) {
+                    _votes.value = null
+                    _endScreen.value = emptyList()
+                }
+                _comments.value?.cancel()
                 _comments.value = id?.let { CommentsController(viewModelScope, c, it) }
                 if (id == null) return@collect
                 val s = c.settings.current
-                if (s.rydEnabled) launch { _votes.value = runCatching { c.dislikes.votes(id) }.getOrNull() }
+                if (videoChanged && s.rydEnabled) launch { _votes.value = runCatching { c.dislikes.votes(id) }.getOrNull() }
                 if (!s.hideComments) _comments.value?.load()
             }
         }
         viewModelScope.launch {
-            c.player.state.map { d -> d.details?.takeIf { it.isLive }?.let { it.id to it.channelUrl } }.distinctUntilChanged().collect { live ->
+            combine(
+                c.player.state.map { d -> d.details?.takeIf { it.isLive }?.let { it.id to it.channelUrl } }.distinctUntilChanged(),
+                accountKey,
+            ) { live, _ -> live }.collect { live ->
                 _liveChat.value?.stop()
                 _liveChat.value = live?.takeIf { !c.settings.current.hideComments }?.let { (id, url) ->
                     LiveChatController(viewModelScope, c, id, url).also { it.start() }
