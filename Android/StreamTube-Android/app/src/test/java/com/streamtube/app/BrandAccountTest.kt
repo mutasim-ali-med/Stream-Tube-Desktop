@@ -12,11 +12,10 @@ import com.streamtube.app.data.account.WebChannel
 import com.streamtube.app.data.innertube.InnerTube
 import com.streamtube.app.data.prefs.AppSettings
 import com.streamtube.app.ui.screens.account.ChannelPickerContent
+import com.streamtube.app.ui.screens.account.SignedIn
 import com.streamtube.app.ui.screens.account.channelSubtitle
 import com.streamtube.app.ui.screens.account.isYouTubeLandingPage
-import com.streamtube.app.ui.screens.account.mergeChannels
 import com.streamtube.app.ui.screens.account.parseYtCfgProbe
-import com.streamtube.app.ui.screens.account.switchableChannelSubtitle
 import com.streamtube.app.ui.theme.StreamTubeTheme
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -297,36 +296,63 @@ class BrandAccountTest {
         assertEquals(brandB, repo.tv.value)
     }
 
-    @Test fun mergeChannelsCombinesWebAndTvAccounts() {
-        val webMain = WebChannel(name = "Personal", handle = "@main", pageId = null)
-        val webBrand = WebChannel(name = "Brand A", handle = "@branda", pageId = "105391234567890123456")
-        val tvBrand = AccountInfo("Brand A", "@branda")
-        val tvOther = AccountInfo("Other TV", "@othertv")
-
-        val dual = mergeChannels(
-            webChannels = listOf(webMain, webBrand),
-            activeWebPageId = webBrand.pageId,
-            activeWeb = AccountInfo("Brand A", "@branda"),
-            tvAccounts = listOf(tvBrand, tvOther),
-            activeTv = tvBrand,
+    @Test fun signOutClearsBothWebAndTvSessions() = runBlocking {
+        val store = MemorySecureStore()
+        store.write(
+            """{"tv":{"accessToken":"t1","refreshToken":"r1","expiresAt":9999999999999,"account":{"name":"Brand A","handle":"@branda"}},"savedTv":[{"accessToken":"t2","refreshToken":"r2","expiresAt":9999999999999,"account":{"name":"Brand B","handle":"@brandb"}}],"web":{"cookies":{"SAPISID":"a","SID":"b"},"pageId":"105391234567890123456","account":{"name":"Brand A","handle":"@branda"}}}"""
         )
-        assertEquals(3, dual.size)
-        assertEquals("@main · Main account · Google", switchableChannelSubtitle(dual[0]))
-        assertFalse(dual[0].isActive)
-        assertEquals("@branda · Brand account · Google + TV", switchableChannelSubtitle(dual[1]))
-        assertTrue(dual[1].isActive)
-        assertEquals("@othertv · TV sign-in", switchableChannelSubtitle(dual[2]))
-        assertFalse(dual[2].isActive)
+        val repo = AccountRepository(store)
+        assertTrue(repo.signedIn)
+        repo.signOut()
+        assertFalse(repo.signedIn)
+        assertNull(repo.web.value)
+        assertNull(repo.tv.value)
+        assertEquals(emptyList<AccountInfo>(), repo.tvAccounts.value)
+    }
 
-        val tvOnly = mergeChannels(
-            webChannels = emptyList(),
-            activeWebPageId = null,
-            activeWeb = null,
-            tvAccounts = listOf(tvBrand, tvOther),
-            activeTv = tvOther,
-        )
-        assertEquals(2, tvOnly.size)
-        assertFalse(tvOnly[0].isActive)
-        assertTrue(tvOnly[1].isActive)
+    @Test fun signedInGoogleShowsUnifiedAccountWithoutTvRow() {
+        val web = AccountInfo("My Brand", "@mybrand")
+        compose.setContent {
+            StreamTubeTheme(AppSettings()) {
+                SignedIn(
+                    web = web,
+                    webPageId = "105391234567890123456",
+                    tv = null,
+                    tvAccounts = emptyList(),
+                    onWebSignIn = {},
+                    onSwitchChannel = {},
+                    onImport = {},
+                    onSignOutAll = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Channel").assertExists()
+        compose.onNodeWithText("Google account").assertExists()
+        compose.onNodeWithText("Reconnect").assertExists()
+        compose.onNodeWithText("Sync account").assertExists()
+        compose.onNodeWithText("Sign out").assertExists()
+        compose.onNodeWithText("TV sign-in").assertDoesNotExist()
+    }
+
+    @Test fun signedInTvOnlyOffersUpgradeToGoogleSignIn() {
+        val tv = AccountInfo("TV Brand", "@tvbrand")
+        compose.setContent {
+            StreamTubeTheme(AppSettings()) {
+                SignedIn(
+                    web = null,
+                    webPageId = null,
+                    tv = tv,
+                    tvAccounts = listOf(tv),
+                    onWebSignIn = {},
+                    onSwitchChannel = {},
+                    onImport = {},
+                    onSignOutAll = {},
+                )
+            }
+        }
+        compose.onNodeWithText("Channel").assertExists()
+        compose.onNodeWithText("Switch to Google sign-in").assertExists()
+        compose.onNodeWithText("Sync account").assertExists()
+        compose.onNodeWithText("Sign out").assertExists()
     }
 }

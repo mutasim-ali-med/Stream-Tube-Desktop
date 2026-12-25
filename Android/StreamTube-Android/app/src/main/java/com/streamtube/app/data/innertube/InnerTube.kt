@@ -27,7 +27,7 @@ sealed interface InnerTubeAuth {
 
 /** YouTube's internal API, as youtube.com and the TV app call it (port of the desktop app's innertube.rs). */
 object InnerTube {
-    const val WEB_VERSION = "2.20251120.01.00"
+    const val WEB_VERSION = "2.20261125.00.00"
     const val TV_VERSION = "7.20251120.13.00"
     const val TV_UA = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/25.lts.30.1034943-gold (unlike Gecko), Unknown_TV_Unknown_0/Unknown (Unknown, Unknown)"
     internal const val ORIGIN = "https://www.youtube.com"
@@ -53,13 +53,14 @@ object InnerTube {
         endpoint: String,
         client: Client = Client.WEB,
         auth: InnerTubeAuth? = null,
+        clientVersion: String = client.version,
         body: JsonObjectBuilder.() -> Unit,
     ): JsonObject = withContext(Dispatchers.IO) {
         val payload = buildJsonObject {
             putJsonObject("context") {
                 putJsonObject("client") {
                     put("clientName", client.clientName)
-                    put("clientVersion", client.version)
+                    put("clientVersion", clientVersion)
                     put("hl", language)
                     put("gl", region)
                 }
@@ -71,7 +72,7 @@ object InnerTube {
             .post(payload.toString().toRequestBody(JSON_TYPE))
             .header("User-Agent", client.userAgent)
             .header("X-YouTube-Client-Name", client.id)
-            .header("X-YouTube-Client-Version", client.version)
+            .header("X-YouTube-Client-Version", clientVersion)
             .header("Origin", ORIGIN)
             .apply {
                 when (auth) {

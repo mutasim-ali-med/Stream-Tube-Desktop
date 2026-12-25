@@ -81,65 +81,7 @@ import com.streamtube.app.ui.theme.StreamTubeTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-internal data class SwitchableChannel(
-    val name: String,
-    val handle: String? = null,
-    val avatar: String? = null,
-    val webChannel: WebChannel? = null,
-    val tvAccount: AccountInfo? = null,
-    val isActive: Boolean = false,
-)
-
-internal fun mergeChannels(
-    webChannels: List<WebChannel>,
-    activeWebPageId: String?,
-    activeWeb: AccountInfo?,
-    tvAccounts: List<AccountInfo>,
-    activeTv: AccountInfo?,
-): List<SwitchableChannel> {
-    val matchedTvIndices = HashSet<Int>()
-    val merged = ArrayList<SwitchableChannel>()
-    for (wc in webChannels) {
-        val wcInfo = AccountInfo(wc.name, wc.handle, wc.avatar)
-        val tvIdx = tvAccounts.indexOfFirst { i -> AccountRepository.sameAccount(wcInfo, i) }
-        val tvMatch = if (tvIdx >= 0) {
-            matchedTvIndices += tvIdx
-            tvAccounts[tvIdx]
-        } else null
-        merged += SwitchableChannel(
-            name = wc.name,
-            handle = wc.handle ?: tvMatch?.handle,
-            avatar = wc.avatar ?: tvMatch?.avatar,
-            webChannel = wc,
-            tvAccount = tvMatch,
-            isActive = activeWeb != null && wc.pageId == activeWebPageId,
-        )
-    }
-    tvAccounts.forEachIndexed { idx, tv ->
-        if (idx !in matchedTvIndices) {
-            merged += SwitchableChannel(
-                name = tv.name,
-                handle = tv.handle,
-                avatar = tv.avatar,
-                webChannel = null,
-                tvAccount = tv,
-                isActive = activeWeb == null && activeTv != null && AccountRepository.sameAccount(tv, activeTv),
-            )
-        }
-    }
-    return merged
-}
-
-internal fun switchableChannelSubtitle(ch: SwitchableChannel): String {
-    if (ch.webChannel != null) {
-        val base = channelSubtitle(ch.webChannel)
-        val link = if (ch.tvAccount != null) "Google + TV" else "Google"
-        return "$base · $link"
-    }
-    return listOfNotNull(ch.handle?.trim()?.takeIf { it.isNotEmpty() }, "TV sign-in").joinToString(" · ")
-}
-
-/** Sign in, see which sign-ins are active, and sign out. */
+/** Sign in, see which account is active, and sign out. */
 @Composable
 fun AccountScreen(onWebSignIn: () -> Unit) {
     val c = LocalContainer.current
@@ -157,9 +99,6 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
     var channelsLoading by remember { mutableStateOf(false) }
     var channelsError by remember { mutableStateOf<String?>(null) }
     var switchingChannel by remember { mutableStateOf(false) }
-    val mergedChannels = remember(webChannels, webPageId, web, tvAccounts, tv) {
-        mergeChannels(webChannels, webPageId, web, tvAccounts, tv)
-    }
 
     fun loadChannels() {
         showChannelPicker = true
@@ -209,10 +148,8 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                     }
                     1 -> SignedIn(
                         web, webPageId, tv, tvAccounts,
-                        onWebSignIn = onWebSignIn, onSwitchChannel = ::loadChannels, onCode = ::startCode, busy = busy,
+                        onWebSignIn = onWebSignIn, onSwitchChannel = ::loadChannels,
                         onImport = { scope.launch { if (c.accountSync.sync() == null) actions.toast("Not signed in") } },
-                        onDisconnectWeb = { scope.launch { c.account.disconnectWeb(); actions.toast("Google session removed") } },
-                        onSignOutTv = { scope.launch { c.account.signOutTv(); actions.toast("Signed out") } },
                         onSignOutAll = { confirmSignOut = true },
                     )
                     else -> SignedOut(onWebSignIn, ::startCode, busy)
@@ -221,6 +158,7 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
         }
     }
     if (showChannelPicker) {
+        val isGoogleMode = web != null
         AlertDialog(
             onDismissRequest = { if (!switchingChannel) showChannelPicker = false },
             title = { Text("Choose a channel") },
@@ -229,42 +167,33 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                     channelsLoading || switchingChannel -> Box(Modifier.fillMaxWidth().padding(vertical = 24.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator()
                     }
-                    channelsError != null && mergedChannels.isEmpty() -> Column {
+                    isGoogleMode && channelsError != null -> Column {
                         Text(channelsError!!, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
                         Spacer(Modifier.height(8.dp))
                         TextButton(onClick = ::loadChannels) { Text("Retry") }
                     }
-                    else -> Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-                        if (channelsError != null) {
-                            Text(channelsError!!, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
-                            TextButton(onClick = ::loadChannels) { Text("Retry") }
-                            Spacer(Modifier.height(4.dp))
-                        }
-                        mergedChannels.forEach { ch ->
+                    isGoogleMode -> Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        webChannels.forEach { ch ->
+                            val isActive = ch.pageId == webPageId
                             Row(
                                 Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !switchingChannel) {
-                                    if (ch.isActive) {
+                                    if (isActive) {
                                         showChannelPicker = false
                                         return@clickable
                                     }
                                     switchingChannel = true
                                     scope.launch {
-                                        val res = runCatching {
-                                            when {
-                                                ch.webChannel != null -> c.account.switchWebChannel(ch.webChannel)
-                                                ch.tvAccount != null -> c.account.switchTvAccount(ch.tvAccount)
-                                                else -> error("Channel unavailable")
+                                        runCatching { c.account.switchWebChannel(ch) }
+                                            .onSuccess { info ->
+                                                switchingChannel = false
+                                                showChannelPicker = false
+                                                actions.toast("Switched to ${info.name}")
+                                                scope.launch { c.accountSync.sync(replace = true) }
                                             }
-                                        }
-                                        res.onSuccess { info ->
-                                            switchingChannel = false
-                                            showChannelPicker = false
-                                            actions.toast("Switched to ${info.name}")
-                                            scope.launch { c.accountSync.sync(replace = true) }
-                                        }.onFailure { e ->
-                                            switchingChannel = false
-                                            actions.toast(describe(e))
-                                        }
+                                            .onFailure { e ->
+                                                switchingChannel = false
+                                                actions.toast(describe(e))
+                                            }
                                     }
                                 }.padding(horizontal = 8.dp, vertical = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -274,20 +203,65 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                                 Column(Modifier.weight(1f)) {
                                     Text(ch.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     Text(
-                                        switchableChannelSubtitle(ch),
+                                        channelSubtitle(ch),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                if (ch.isActive) {
+                                if (isActive) {
                                     Spacer(Modifier.width(8.dp))
                                     Icon(Icons.Filled.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
                                 }
                             }
                         }
-                        if (mergedChannels.size <= 1) {
+                    }
+                    else -> Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                        tvAccounts.forEach { tvAcc ->
+                            val isActive = tv != null && AccountRepository.sameAccount(tvAcc, tv!!)
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(enabled = !switchingChannel) {
+                                    if (isActive) {
+                                        showChannelPicker = false
+                                        return@clickable
+                                    }
+                                    switchingChannel = true
+                                    scope.launch {
+                                        runCatching { c.account.switchTvAccount(tvAcc) }
+                                            .onSuccess { info ->
+                                                switchingChannel = false
+                                                showChannelPicker = false
+                                                actions.toast("Switched to ${info.name}")
+                                                scope.launch { c.accountSync.sync(replace = true) }
+                                            }
+                                            .onFailure { e ->
+                                                switchingChannel = false
+                                                actions.toast(describe(e))
+                                            }
+                                    }
+                                }.padding(horizontal = 8.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Avatar(tvAcc.avatar, 40.dp)
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(tvAcc.name, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        listOfNotNull(tvAcc.handle?.trim()?.takeIf { it.isNotEmpty() }, "TV sign-in").joinToString(" · "),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isActive) {
+                                    Spacer(Modifier.width(8.dp))
+                                    Icon(Icons.Filled.Check, "Selected", tint = MaterialTheme.colorScheme.primary)
+                                }
+                            }
+                        }
+                        if (tvAccounts.size <= 1) {
                             Spacer(Modifier.height(8.dp))
                             Text(
                                 "Tap \"Add TV channel\" to link another brand account with youtube.com/activate.",
@@ -298,9 +272,11 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                     }
                 }
             },
-            dismissButton = {
-                TextButton(enabled = !switchingChannel && !busy, onClick = { showChannelPicker = false; startCode() }) { Text("Add TV channel") }
-            },
+            dismissButton = if (!isGoogleMode) {
+                {
+                    TextButton(enabled = !switchingChannel && !busy, onClick = { showChannelPicker = false; startCode() }) { Text("Add TV channel") }
+                }
+            } else null,
             confirmButton = {
                 TextButton(enabled = !switchingChannel, onClick = { showChannelPicker = false }) { Text("Close") }
             },
@@ -314,7 +290,7 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmSignOut = false
-                    scope.launch { c.account.disconnectWeb(); c.account.signOutTv(); actions.toast("Signed out") }
+                    scope.launch { c.account.signOut(); actions.toast("Signed out") }
                 }) { Text("Sign out") }
             },
             dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") } },
@@ -441,16 +417,19 @@ private fun copy(context: Context, text: String) {
 }
 
 @Composable
-private fun SignedIn(
-    web: AccountInfo?, webPageId: String?, tv: AccountInfo?, tvAccounts: List<AccountInfo>,
-    onWebSignIn: () -> Unit, onSwitchChannel: () -> Unit, onCode: () -> Unit, busy: Boolean,
-    onImport: () -> Unit, onDisconnectWeb: () -> Unit, onSignOutTv: () -> Unit, onSignOutAll: () -> Unit,
+internal fun SignedIn(
+    web: AccountInfo?,
+    webPageId: String?,
+    tv: AccountInfo?,
+    tvAccounts: List<AccountInfo>,
+    onWebSignIn: () -> Unit,
+    onSwitchChannel: () -> Unit,
+    onImport: () -> Unit,
+    onSignOutAll: () -> Unit,
 ) {
     val main = web ?: tv ?: return
-    val tvMatchesWeb = web != null && tv != null && AccountRepository.sameAccount(tv, web)
     val channelSummary = when {
-        web != null && tvMatchesWeb -> "${main.name} · ${if (webPageId != null) "Brand account" else "Main account"} · Google + TV"
-        web != null -> "${main.name} · ${if (webPageId != null) "Brand account" else "Main account"} · Google"
+        web != null -> "${main.name} · ${if (webPageId != null) "Brand account" else "Main account"}"
         tvAccounts.size > 1 -> "${main.name} · ${tvAccounts.size} TV channels saved"
         else -> "${main.name} · TV sign-in"
     }
@@ -465,33 +444,23 @@ private fun SignedIn(
         }
         Spacer(Modifier.height(20.dp))
         SessionRow(
-            Icons.Outlined.Language, "Google session",
-            if (web != null) "Connected · comments, replies and comment likes" else "Needed to comment and reply",
-            action = if (web != null) "Remove" else "Sign in", onAction = if (web != null) onDisconnectWeb else onWebSignIn,
-        )
-        SessionRow(
             Icons.Outlined.SwitchAccount, "Channel",
             channelSummary,
             action = "Switch", onAction = onSwitchChannel,
         )
-        SessionRow(
-            Icons.Outlined.Tv, "TV sign-in",
-            when {
-                tv == null -> "Optional · watch history reporting, likes and subscriptions"
-                web != null && !tvMatchesWeb -> "Signed in on ${tv.name} · add a code to link ${web.name}"
-                tvAccounts.size > 1 -> "Connected (${tvAccounts.size} channels saved) · watch history, likes and subscriptions"
-                else -> "Connected · watch history, likes and subscriptions"
-            },
-            action = when {
-                tv == null -> if (busy) "…" else "Add"
-                web != null && !tvMatchesWeb -> if (busy) "…" else "Link"
-                else -> "Sign out"
-            },
-            onAction = when {
-                tv == null || (web != null && !tvMatchesWeb) -> onCode
-                else -> onSignOutTv
-            },
-        )
+        if (web != null) {
+            SessionRow(
+                Icons.Outlined.Language, "Google account",
+                "Connected · subscriptions, watch history, likes, comments and brand accounts",
+                action = "Reconnect", onAction = onWebSignIn,
+            )
+        } else {
+            SessionRow(
+                Icons.Outlined.Language, "Switch to Google sign-in",
+                "Unifies brand-account switching, comments, live chat, watch history and subscriptions",
+                action = "Sign in", onAction = onWebSignIn,
+            )
+        }
         SessionRow(Icons.Outlined.CloudSync, "Sync account", "Bring in subscriptions, watch history and searches", action = "Sync", onAction = onImport)
         Spacer(Modifier.height(12.dp))
         Box(Modifier.padding(horizontal = 20.dp)) { PrivacyNote() }

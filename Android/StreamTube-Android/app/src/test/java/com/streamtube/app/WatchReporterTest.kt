@@ -4,6 +4,7 @@ import com.streamtube.app.data.account.Tracking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -36,5 +37,20 @@ class WatchReporterTest {
         assertEquals("500.000", Tracking.watchtimeFields(Tracking.Report(cmt = 500.0, st = 20.0, playing = true, rt = 30.0)).toMap()["st"])
         val last = Tracking.watchtimeFields(Tracking.Report(cmt = 40.0, st = 30.0, playing = false, rt = 50.0, last = true)).toMap()
         assertEquals("1", last["final"]); assertEquals("paused", last["state"])
+    }
+
+    @Test fun parseWebClientVersionAndSts() {
+        val html = """<script>ytcfg.set({"INNERTUBE_CLIENT_VERSION":"2.20261222.00.00","OTHER":"1"});</script>"""
+        assertEquals("2.20261222.00.00", Tracking.parseWebClientVersion(html))
+        assertNull(Tracking.parseWebClientVersion("no ytcfg here"))
+        assertNull(Tracking.parseWebClientVersion("""{"INNERTUBE_CLIENT_VERSION":"2.20261222.00.00-junk"}"""))
+
+        assertEquals("a1b2c3d4", Tracking.parsePlayerId("""var x = "/s/player/a1b2c3d4/player_ias.vflset/en_US/base.js";"""))
+        assertEquals("deadbeef", Tracking.parsePlayerId("""{"js":"player\/deadbeef\/base.js"}"""))
+        assertNull(Tracking.parsePlayerId("no player url"))
+
+        assertEquals(20440L, Tracking.parseSts("var a={signatureTimestamp:20440,b:1};"))
+        assertEquals(20441L, Tracking.parseSts("var a={sts:20441};"))
+        assertNull(Tracking.parseSts("var a={x:123};"))
     }
 }

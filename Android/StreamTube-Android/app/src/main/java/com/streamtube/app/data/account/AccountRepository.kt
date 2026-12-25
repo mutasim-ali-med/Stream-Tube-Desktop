@@ -346,17 +346,32 @@ class AccountRepository(private val store: SecureStore) {
             handle = J.optText(header["channelHandle"]) ?: fallback?.handle,
             avatar = J.bestThumb(header["accountPhoto"]) ?: fallback?.avatar,
         )
-        lock.withLock { save(stored.copy(web = WebSession(cookies, validId, account, slot)).withMatchingTv(account)) }
+        val removedTvTokens = lock.withLock {
+            val tokens = (listOfNotNull(stored.tv) + stored.savedTv).map { it.refreshToken }
+            save(Stored(tv = null, web = WebSession(cookies, validId, account, slot), savedTv = emptyList()))
+            tokens
+        }
+        removedTvTokens.forEach { revoke(it) }
         return account
     }
 
     suspend fun disconnectWeb() = lock.withLock { save(stored.copy(web = null)) }
 
+    /** Signs out of the unified account, clearing both Google and any legacy TV sessions. */
+    suspend fun signOut() {
+        val tokens = lock.withLock {
+            (listOfNotNull(stored.tv) + stored.savedTv).map { it.refreshToken }.also {
+                save(Stored())
+            }
+        }
+        tokens.forEach { revoke(it) }
+    }
+
     // ─────────────── account actions ───────────────
 
-    /** The best sign-in for reading the account: the matching TV sign-in, else the browser session. */
+    /** The best sign-in for reading/writing the account: Google web session first, else TV sign-in. */
     private suspend fun reader(): Pair<InnerTube.Client, InnerTubeAuth>? =
-        activeTvAuth()?.let { InnerTube.Client.TV to it } ?: webAuth()?.let { InnerTube.Client.WEB to it }
+        webAuth()?.let { InnerTube.Client.WEB to it } ?: activeTvAuth()?.let { InnerTube.Client.TV to it }
 
     /** kind: "like", "dislike" or "removelike". */
     suspend fun rate(videoId: String, kind: String) {
@@ -433,36 +448,36 @@ class AccountRepository(private val store: SecureStore) {
     private suspend fun historyReader(): Pair<InnerTube.Client, InnerTubeAuth>? =
         webAuth()?.let { InnerTube.Client.WEB to it } ?: activeTvAuth()?.let { InnerTube.Client.TV to it }
 
-    /** The channels the account follows (the per-channel tabs of the TV subscriptions page). */
+    /** The channels the account follows: Google web `FEchannels` first, else TV `FEsubscriptions`. */
     suspend fun subscribedChannels(): List<ChannelItem> {
-        val auth = activeTvAuth()
-        if (auth != null) {
-            val r = InnerTube.call("browse", InnerTube.Client.TV, auth) { put("browseId", "FEsubscriptions") }
+        val web = webAuth()
+        if (web != null) {
             val out = LinkedHashMap<String, ChannelItem>()
-            for (t in J.findAll(r, "tabRenderer")) {
-                val ep = J.at(t, "/endpoint/browseEndpoint") ?: J.find(t, "browseEndpoint") ?: continue
-                val id = J.str(ep["browseId"])?.takeIf { it.startsWith("UC") } ?: J.str(ep["params"])?.let(::channelIdFromParams) ?: continue
-                out.getOrPut(id) { ChannelItem(Items.channelUrl(id), id, J.text(t["title"]), J.bestThumb(t["thumbnail"])) }
+            var cont: String? = null
+            for (pageIdx in 0 until 8) {
+                val token = cont
+                val r = InnerTube.call("browse", InnerTube.Client.WEB, web) {
+                    if (token != null) put("continuation", token) else put("browseId", "FEchannels")
+                }
+                if (pageIdx == 0 && J.bool(J.at(r, "/responseContext/mainAppWebResponseContext/loggedOut")) == true) {
+                    throw IOException("YouTube refused the Google session. Sign in again.")
+                }
+                val page = Items.collect(r)
+                for (item in page.items) {
+                    if (item is ChannelItem) out.putIfAbsent(item.id.ifBlank { item.url }, item)
+                }
+                cont = page.continuation?.takeIf { it != token }
+                if (cont == null) break
             }
             return out.values.toList()
         }
-        val web = webAuth() ?: return emptyList()
+        val auth = activeTvAuth() ?: return emptyList()
+        val r = InnerTube.call("browse", InnerTube.Client.TV, auth) { put("browseId", "FEsubscriptions") }
         val out = LinkedHashMap<String, ChannelItem>()
-        var cont: String? = null
-        for (pageIdx in 0 until 8) {
-            val token = cont
-            val r = InnerTube.call("browse", InnerTube.Client.WEB, web) {
-                if (token != null) put("continuation", token) else put("browseId", "FEchannels")
-            }
-            if (pageIdx == 0 && J.bool(J.at(r, "/responseContext/mainAppWebResponseContext/loggedOut")) == true) {
-                throw IOException("YouTube refused the Google session. Sign in again.")
-            }
-            val page = Items.collect(r)
-            for (item in page.items) {
-                if (item is ChannelItem) out.putIfAbsent(item.id.ifBlank { item.url }, item)
-            }
-            cont = page.continuation?.takeIf { it != token }
-            if (cont == null) break
+        for (t in J.findAll(r, "tabRenderer")) {
+            val ep = J.at(t, "/endpoint/browseEndpoint") ?: J.find(t, "browseEndpoint") ?: continue
+            val id = J.str(ep["browseId"])?.takeIf { it.startsWith("UC") } ?: J.str(ep["params"])?.let(::channelIdFromParams) ?: continue
+            out.getOrPut(id) { ChannelItem(Items.channelUrl(id), id, J.text(t["title"]), J.bestThumb(t["thumbnail"])) }
         }
         return out.values.toList()
     }
@@ -493,16 +508,15 @@ class AccountRepository(private val store: SecureStore) {
      * offers them as the suggestions for an empty query when the request is signed in.
      */
     suspend fun searchHistory(): List<String> = withContext(Dispatchers.IO) {
-        val tv = activeTvAuth()
-        val web = if (tv == null) webAuth() else null
-        if (tv == null && web == null) return@withContext emptyList()
+        val web = webAuth()
+        val tv = if (web == null) activeTvAuth() else null
+        if (web == null && tv == null) return@withContext emptyList()
         val hl = java.net.URLEncoder.encode(InnerTube.language, "UTF-8")
         val gl = java.net.URLEncoder.encode(InnerTube.region, "UTF-8")
         val req = Request.Builder()
-            .url("https://suggestqueries-clients6.youtube.com/complete/search?client=${if (tv != null) "youtube-lr" else "youtube"}&ds=yt&xhr=t&q=&hl=$hl&gl=$gl")
+            .url("https://suggestqueries-clients6.youtube.com/complete/search?client=${if (web != null) "youtube" else "youtube-lr"}&ds=yt&xhr=t&q=&hl=$hl&gl=$gl")
             .apply {
-                if (tv != null) header("Authorization", "Bearer ${tv.token}").header("User-Agent", InnerTube.TV_UA)
-                else if (web != null) {
+                if (web != null) {
                     header("Cookie", web.cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
                     InnerTube.sapisidHash(web.cookies)?.let { header("Authorization", it) }
                     header("Origin", InnerTube.ORIGIN)
@@ -511,6 +525,8 @@ class AccountRepository(private val store: SecureStore) {
                     header("X-Goog-AuthUser", web.sessionIndex.coerceAtLeast(0).toString())
                     web.pageId?.takeIf { InnerTube.isValidPageId(it) }?.let { header("X-Goog-PageId", it) }
                     header("User-Agent", Http.BROWSER_UA)
+                } else if (tv != null) {
+                    header("Authorization", "Bearer ${tv.token}").header("User-Agent", InnerTube.TV_UA)
                 }
             }
             .build()

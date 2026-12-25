@@ -21,15 +21,16 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.security.SecureRandom
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 /**
- * Reports what the TV sign-in's account watches to its YouTube watch history, as the desktop
- * app does: the TV client's player response, asked for as the account, carries the
- * `playbackTracking` URLs; a playback ping at the start, then watchtime pings at 10, 20 and
- * 30 seconds and every 40 seconds after, and on pause and when the video is left.
+ * Reports what the signed-in account watches to its YouTube watch history, as the desktop
+ * app does: a playback ping at the start, then watchtime pings at 10, 20 and 30 seconds and
+ * every 40 seconds after, and on pause and when the video is left. Prefers the Google web
+ * session when connected, otherwise falls back to the TV sign-in.
  *
- * Only while signed in with the TV sign-in and Settings › History & privacy › Save watch
- * history is on. The pings go out one after another, in order.
+ * Only while signed in and Settings › History & privacy › Save watch history is on. The
+ * pings go out one after another, in order.
  */
 class WatchReporter(
     private val account: AccountRepository,
@@ -64,10 +65,10 @@ class WatchReporter(
     private val enabled: Boolean get() = settings.current.saveWatchHistory && account.signedIn
 
     private fun channelKey(): String = when {
-        account.tvMatchesActiveChannel() && account.tv.value != null ->
-            "tv:${account.tv.value?.handle ?: account.tv.value?.name.orEmpty()}"
         account.web.value != null ->
             "web:${account.webPageId.value.orEmpty()}|${account.web.value?.name.orEmpty()}"
+        account.tvMatchesActiveChannel() && account.tv.value != null ->
+            "tv:${account.tv.value?.handle ?: account.tv.value?.name.orEmpty()}"
         else -> ""
     }
 
@@ -84,8 +85,8 @@ class WatchReporter(
         pings = 0
         playing = true
         enqueue {
-            val t = account.activeTvAuth()?.let { Tracking.start(it.token, id, position, length, key) }
-                ?: account.webAuth()?.let { Tracking.startWeb(it, id, position, length, key) }
+            val t = account.webAuth()?.let { Tracking.startWeb(it, id, position, length, key) }
+                ?: account.activeTvAuth()?.let { Tracking.start(it.token, id, position, length, key) }
                 ?: return@enqueue
             if (videoId == id && channelKey() == key) tracker = t
         }
@@ -166,7 +167,111 @@ internal object Tracking {
         val len: Double,
         val mode: Mode = Mode.TV,
         val channelKey: String = "",
+        val clientVersion: String = InnerTube.WEB_VERSION,
     )
+
+    // Tracking requests carry account credentials: never follow redirects or cache responses.
+    private val trackingClient by lazy {
+        Http.client.newBuilder()
+            .cache(null)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .callTimeout(10, TimeUnit.SECONDS)
+            .build()
+    }
+
+    @Volatile private var cachedCver: Pair<String, Long>? = null
+    @Volatile private var cachedSts: Pair<Long, Long>? = null
+
+    /** Extracts YouTube's live WEB client version from `ytcfg` on an embed page. */
+    fun parseWebClientVersion(html: String): String? {
+        val marker = "\"INNERTUBE_CLIENT_VERSION\":\""
+        val i = html.indexOf(marker)
+        if (i < 0) return null
+        val start = i + marker.length
+        val end = html.indexOf('"', start)
+        if (end <= start) return null
+        val v = html.substring(start, end)
+        return v.takeIf { it.all { c -> c in '0'..'9' || c == '.' } }
+    }
+
+    /** Extracts the hex player bundle id from YouTube's `iframe_api` script. */
+    fun parsePlayerId(api: String): String? {
+        val rest = api.substringAfter("/s/player/", "").ifEmpty { api.substringAfter("player\\/", "") }
+        if (rest.isEmpty()) return null
+        val id = rest.takeWhile { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+        return id.takeIf { it.isNotEmpty() }
+    }
+
+    /** Extracts the web player `signatureTimestamp` from `base.js`. */
+    fun parseSts(js: String): Long? {
+        for (k in listOf("signatureTimestamp:", "sts:")) {
+            val idx = js.indexOf(k)
+            if (idx < 0) continue
+            val digits = js.substring(idx + k.length).takeWhile { it in '0'..'9' }
+            val v = digits.toLongOrNull()
+            if (v != null && v > 0) return v
+        }
+        return null
+    }
+
+    /** Scrapes and caches YouTube's live WEB client version for an hour (fallback: pinned constant). */
+    suspend fun webClientVersion(): String {
+        val now = System.currentTimeMillis()
+        cachedCver?.let { (v, at) -> if (now - at < 3600_000L) return v }
+        val found = withContext(Dispatchers.IO) {
+            runCatching {
+                val req = Request.Builder()
+                    .url("https://www.youtube.com/embed/aqz-KE-bpKQ")
+                    .header("User-Agent", Http.BROWSER_UA)
+                    .build()
+                Http.client.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) null else parseWebClientVersion(r.body.string())
+                }
+            }.getOrNull()
+        }
+        val v = found ?: InnerTube.WEB_VERSION
+        if (found != null) cachedCver = v to now
+        return v
+    }
+
+    /** Resolves and caches the web player's `signatureTimestamp` for 6 hours. */
+    suspend fun webSts(videoId: String): Long? {
+        val now = System.currentTimeMillis()
+        cachedSts?.let { (v, at) -> if (now - at < 6 * 3600_000L) return v }
+        // First reuse NewPipeExtractor's cached signature timestamp (zero extra bytes).
+        val fromNewPipe = try {
+            val cls = Class.forName("org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager")
+            val m = cls.getMethod("getSignatureTimestamp", String::class.java)
+            (m.invoke(null, videoId) as? Number)?.toLong()?.takeIf { it > 0 }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
+        val resolved = fromNewPipe ?: withContext(Dispatchers.IO) {
+            runCatching {
+                val apiReq = Request.Builder()
+                    .url("https://www.youtube.com/iframe_api")
+                    .header("User-Agent", Http.BROWSER_UA)
+                    .build()
+                val api = Http.client.newCall(apiReq).execute().use { r ->
+                    if (!r.isSuccessful) return@runCatching null
+                    r.body.string()
+                }
+                val id = parsePlayerId(api) ?: return@runCatching null
+                val jsReq = Request.Builder()
+                    .url("https://www.youtube.com/s/player/$id/player_ias.vflset/en_US/base.js")
+                    .header("User-Agent", Http.BROWSER_UA)
+                    .build()
+                Http.client.newCall(jsReq).execute().use { r ->
+                    if (!r.isSuccessful) null else parseSts(r.body.string())
+                }
+            }.getOrNull()
+        }
+        if (resolved != null) cachedSts = resolved to now
+        return resolved
+    }
 
     /** The stretch watched since the last report: from [st] to [cmt], [rt] seconds after the start. */
     data class Report(val cmt: Double, val st: Double, val playing: Boolean, val rt: Double, val last: Boolean = false)
@@ -217,10 +322,20 @@ internal object Tracking {
         return t
     }
 
-    /** Gets the tracking URLs as the Web brand account and sends the playback ping (fallback when TV token doesn't match). */
+    /** Gets the tracking URLs as the Web account (with live client version and STS) and sends the playback ping. */
     suspend fun startWeb(auth: InnerTubeAuth.Cookies, videoId: String, position: Double, len: Double, channelKey: String = ""): Tracker {
-        val r = InnerTube.call("player", InnerTube.Client.WEB, auth) {
+        val cver = webClientVersion()
+        val sts = webSts(videoId)
+        val r = InnerTube.call("player", InnerTube.Client.WEB, auth, clientVersion = cver) {
             put("videoId", videoId); put("contentCheckOk", true); put("racyCheckOk", true)
+            if (sts != null) {
+                putJsonObject("playbackContext") {
+                    putJsonObject("contentPlaybackContext") {
+                        put("signatureTimestamp", sts)
+                        put("html5Preference", "HTML5_PREF_WANTS")
+                    }
+                }
+            }
         }
         if (J.bool(J.at(r, "/responseContext/mainAppWebResponseContext/loggedOut")) == true) {
             throw IOException("web session logged out")
@@ -235,6 +350,7 @@ internal object Tracking {
             len = J.s(r, "/videoDetails/lengthSeconds")?.toDoubleOrNull()?.takeIf { it > 0 } ?: len,
             mode = Mode.WEB,
             channelKey = channelKey,
+            clientVersion = cver,
         )
         pingWeb(auth, t, t.playback, 0.0, listOf("cmt" to f3(position), "rtn" to "0", "state" to "playing"))
         return t
@@ -304,7 +420,7 @@ internal object Tracking {
             .header("Referer", "https://www.youtube.com/watch?v=${t.videoId}")
             .header("Origin", "https://www.youtube.com")
             .build()
-        fun send(): Int = Http.client.newCall(req).execute().use { it.code }
+        fun send(): Int = trackingClient.newCall(req).execute().use { it.code }
         // One retry on a server error, as the desktop app.
         val status = runCatching { send() }.getOrNull()?.takeIf { it < 500 } ?: send()
         if (status !in 200..299) throw IOException("stats answered HTTP $status")
@@ -313,7 +429,7 @@ internal object Tracking {
     private suspend fun pingWeb(auth: InnerTubeAuth.Cookies, t: Tracker, base: String, rt: Double, fields: List<Pair<String, String>>) = withContext(Dispatchers.IO) {
         if (!isYouTube(base)) throw IOException("unexpected stats host")
         val all = listOf(
-            "ver" to "2", "cpn" to t.cpn, "c" to "WEB", "cver" to InnerTube.WEB_VERSION, "cplayer" to "UNIPLAYER",
+            "ver" to "2", "cpn" to t.cpn, "c" to "WEB", "cver" to t.clientVersion, "cplayer" to "UNIPLAYER",
             "cplatform" to "DESKTOP", "cbr" to "Chrome", "cbrver" to "140.0.0.0", "cos" to "Windows", "cosver" to "10.0",
             "fs" to "0", "volume" to "100", "muted" to "0", "lact" to "1200", "len" to f3(t.len), "rt" to f3(rt),
         ) + fields
@@ -329,7 +445,7 @@ internal object Tracking {
             .header("Referer", "https://www.youtube.com/watch?v=${t.videoId}")
             .header("Origin", InnerTube.ORIGIN)
             .build()
-        fun send(): Int = Http.client.newCall(req).execute().use { it.code }
+        fun send(): Int = trackingClient.newCall(req).execute().use { it.code }
         val status = runCatching { send() }.getOrNull()?.takeIf { it < 500 } ?: send()
         if (status !in 200..299) throw IOException("stats answered HTTP $status")
     }
