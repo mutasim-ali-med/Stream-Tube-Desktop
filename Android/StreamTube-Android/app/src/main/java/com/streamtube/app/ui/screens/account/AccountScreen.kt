@@ -143,13 +143,12 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                         CodeSignIn(dc, onCancel = { code = null }, onApproved = { a ->
                             code = null
                             actions.toast("Signed in as ${a.name}")
-                            scope.launch { c.accountSync.sync(replace = true) }
                         }, onRestart = { code = null; startCode() })
                     }
                     1 -> SignedIn(
                         web, webPageId, tv, tvAccounts,
                         onWebSignIn = onWebSignIn, onSwitchChannel = ::loadChannels,
-                        onImport = { scope.launch { if (c.accountSync.sync() == null) actions.toast("Not signed in") } },
+                        onImport = { c.scope.launch { if (c.accountSync.sync(replace = true) == null) actions.toast("Not signed in") } },
                         onSignOutAll = { confirmSignOut = true },
                     )
                     else -> SignedOut(onWebSignIn, ::startCode, busy)
@@ -188,7 +187,6 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                                                 switchingChannel = false
                                                 showChannelPicker = false
                                                 actions.toast("Switched to ${info.name}")
-                                                scope.launch { c.accountSync.sync(replace = true) }
                                             }
                                             .onFailure { e ->
                                                 switchingChannel = false
@@ -233,7 +231,6 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                                                 switchingChannel = false
                                                 showChannelPicker = false
                                                 actions.toast("Switched to ${info.name}")
-                                                scope.launch { c.accountSync.sync(replace = true) }
                                             }
                                             .onFailure { e ->
                                                 switchingChannel = false

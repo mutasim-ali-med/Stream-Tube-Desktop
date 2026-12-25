@@ -65,6 +65,7 @@ import com.streamtube.app.ui.components.SectionHeader
 import com.streamtube.app.ui.components.VideoThumbnail
 import com.streamtube.app.ui.components.rememberBranding
 import com.streamtube.app.ui.theme.StreamTubeTheme
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -100,7 +101,7 @@ fun LibraryScreen() {
             refreshing = true
             scope.launch {
                 try {
-                    if (account != null) c.accountSync.sync()
+                    if (account != null) c.scope.async { c.accountSync.sync(replace = true) }.await()
                     else kotlinx.coroutines.delay(400)
                 } finally { refreshing = false }
             }

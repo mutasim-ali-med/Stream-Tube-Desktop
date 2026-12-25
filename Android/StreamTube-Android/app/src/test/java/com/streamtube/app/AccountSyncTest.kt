@@ -3,11 +3,15 @@ package com.streamtube.app
 import androidx.test.core.app.ApplicationProvider
 import com.streamtube.app.data.LibraryRepository
 import com.streamtube.app.data.PersonalFeed
+import com.streamtube.app.data.account.AccountInfo
 import com.streamtube.app.data.account.AccountRepository
+import com.streamtube.app.data.account.AccountSync
 import com.streamtube.app.data.account.MemorySecureStore
 import com.streamtube.app.data.db.AppDatabase
 import com.streamtube.app.data.db.FeedVideo
 import com.streamtube.app.data.db.SearchQuery
+import com.streamtube.app.data.innertube.InnerTube
+import com.streamtube.app.data.innertube.Items
 import com.streamtube.app.data.model.ChannelItem
 import com.streamtube.app.data.model.VideoItem
 import kotlinx.coroutines.runBlocking
@@ -123,5 +127,83 @@ class AccountSyncTest {
         val count = lib.replaceSearches(listOf("brand b query", "Brand B Query", "  "))
         assertEquals(1, count)
         assertEquals(listOf("brand b query"), db.misc().recentSearches(10).map { it.query })
+    }
+
+    @Test fun itemsCollectParsesOnResponseReceivedCommands() {
+        val json = InnerTube.parse(
+            """
+            {
+              "onResponseReceivedCommands": [
+                {
+                  "appendContinuationItemsAction": {
+                    "continuationItems": [
+                      {
+                        "lockupViewModel": {
+                          "contentId": "videoAppend1",
+                          "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                          "metadata": {
+                            "lockupMetadataViewModel": {
+                              "title": { "content": "Appended video" }
+                            }
+                          }
+                        }
+                      },
+                      {
+                        "continuationItemRenderer": {
+                          "continuationEndpoint": {
+                            "continuationCommand": { "token": "nextToken1" }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                },
+                {
+                  "reloadContinuationItemsCommand": {
+                    "continuationItems": [
+                      {
+                        "lockupViewModel": {
+                          "contentId": "videoReload1",
+                          "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                          "metadata": {
+                            "lockupMetadataViewModel": {
+                              "title": { "content": "Reloaded video" }
+                            }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val page = Items.collect(json)
+        assertEquals(listOf("videoAppend1", "videoReload1"), page.items.filterIsInstance<VideoItem>().map { it.id })
+        assertEquals("nextToken1", page.continuation)
+    }
+
+    @Test fun channelKeyHashIsOpaqueAndDeterministic() {
+        val key = AccountSync.channelKey(AccountInfo("My Brand", "@brand"), "105391234567890123456", null)
+        val h1 = AccountSync.channelKeyHash(key)
+        val h2 = AccountSync.channelKeyHash(key)
+        assertEquals(h1, h2)
+        assertEquals(16, h1.length)
+        assertTrue(h1.all { it in '0'..'9' || it in 'a'..'f' })
+        assertFalse(h1.contains("My Brand"))
+        assertFalse(h1.contains("10539"))
+        assertEquals("", AccountSync.channelKeyHash(""))
+    }
+
+    @Test fun shouldReplaceForChannelCoversUpgradeSwitchAndManualSync() {
+        val hashA = AccountSync.channelKeyHash("web:1|Brand A")
+        val hashB = AccountSync.channelKeyHash("web:2|Brand B")
+        assertTrue(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashA, lastInMemoryHash = null, persistedHash = ""))
+        assertTrue(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashB, lastInMemoryHash = null, persistedHash = hashA))
+        assertTrue(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashB, lastInMemoryHash = hashA, persistedHash = hashA))
+        assertTrue(AccountSync.shouldReplaceForChannel(replace = true, activeHash = hashA, lastInMemoryHash = hashA, persistedHash = hashA))
+        assertFalse(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashA, lastInMemoryHash = null, persistedHash = hashA))
+        assertFalse(AccountSync.shouldReplaceForChannel(replace = false, activeHash = hashA, lastInMemoryHash = hashA, persistedHash = ""))
     }
 }

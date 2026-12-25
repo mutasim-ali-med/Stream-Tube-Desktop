@@ -76,7 +76,7 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
         if (!settings.current.saveWatchHistory) return 0
         val progressById = db.history().recent(500).associate { it.videoId to it.positionMs }
         var anchor = System.currentTimeMillis()
-        val entries = videos.map { v ->
+        val entries = videos.distinctBy { it.id }.map { v ->
             anchor -= 1000
             HistoryEntry(
                 videoId = v.id, title = v.title, channelName = v.channelName, channelUrl = v.channelUrl,

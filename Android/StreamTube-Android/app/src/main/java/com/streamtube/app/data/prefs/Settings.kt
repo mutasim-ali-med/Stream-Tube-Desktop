@@ -150,6 +150,7 @@ data class AppSettings(
     // Updates
     val checkUpdates: Boolean = true,
     val deleteApkAfterInstall: Boolean = true,
+    val syncedChannelKey: String = "",
 ) {
     fun sbAction(c: SbCategory): SegmentAction = sbActions[c.key] ?: c.default
 }
@@ -236,6 +237,7 @@ object K {
     val dlPublicFolder = booleanPreferencesKey("dl_public_folder")
     val saveWatchHistory = booleanPreferencesKey("save_watch_history")
     val saveSearchHistory = booleanPreferencesKey("save_search_history")
+    val syncedChannelKey = stringPreferencesKey("synced_channel_key")
     val ipv4Only = booleanPreferencesKey("ipv4_only")
     val proxyType = stringPreferencesKey("proxy_type")
     val proxyHost = stringPreferencesKey("proxy_host")
@@ -347,6 +349,7 @@ fun Preferences.toSettings(): AppSettings {
         proxyPort = this[K.proxyPort] ?: d.proxyPort,
         checkUpdates = this[K.checkUpdates] ?: d.checkUpdates,
         deleteApkAfterInstall = this[K.deleteApkAfterInstall] ?: d.deleteApkAfterInstall,
+        syncedChannelKey = this[K.syncedChannelKey] ?: d.syncedChannelKey,
     )
 }
 

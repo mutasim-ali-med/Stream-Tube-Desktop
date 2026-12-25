@@ -16,6 +16,7 @@ import com.streamtube.app.player.PlayerManager
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -36,7 +37,7 @@ class AppContainer(val context: Context) {
     val player by lazy { PlayerManager(context, scope, youtube, library, settings, sponsorBlock, watchReporter) }
     val downloads = DownloadRepository(context, db, settings)
     val engagement = com.streamtube.app.data.Engagement(this)
-    val accountSync = com.streamtube.app.data.account.AccountSync(account, library, feed)
+    val accountSync = com.streamtube.app.data.account.AccountSync(account, library, feed, settings)
     val updater = com.streamtube.app.data.update.AppUpdater(context, scope, settings)
 
     init {
@@ -59,13 +60,18 @@ class AppContainer(val context: Context) {
             settings.settings.map { listOf(it.preferredCodec, it.forceOriginalAudio, it.captionsByDefault, it.captionLanguage) }
                 .distinctUntilChanged().collect { player.applyTrackPreferences() }
         }
-        // Signing in (either way) brings the account's subscriptions and history in; so does each start.
+        // Signing in or switching channels replaces the synced library on app scope (survives back navigation).
         scope.launch {
-            var wasSignedIn: Boolean? = null
-            account.account.map { it != null }.distinctUntilChanged().collect { signedIn ->
-                if (signedIn && wasSignedIn != null && wasSignedIn == false) accountSync.sync()
-                else if (signedIn && wasSignedIn == null) accountSync.syncIfStale()
-                wasSignedIn = signedIn
+            var prevKey: String? = null
+            kotlinx.coroutines.flow.combine(account.web, account.webPageId, account.tv) { w, pid, t ->
+                com.streamtube.app.data.account.AccountSync.channelKey(w, pid, t)
+            }.distinctUntilChanged().collectLatest { key ->
+                val first = prevKey == null
+                prevKey = key
+                if (key.isNotEmpty()) {
+                    if (first) accountSync.syncIfStale()
+                    else accountSync.sync(replace = true)
+                }
             }
         }
         scope.launch {

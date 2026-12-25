@@ -39,7 +39,11 @@ internal object Items {
                         "nextContinuationData" -> J.str(c["continuation"])?.let { cont = it }
                         "continuationItemRenderer" -> continuationToken(c)?.let { cont = it }
                         "continuationItemViewModel" -> J.findAll(c["continuationCommand"], "token").firstNotNullOfOrNull { J.str(it) }?.let { cont = it }
-                        "frameworkUpdates", "topbar", "header", "engagementPanels", "playerOverlays", "menu", "endScreen", "onResponseReceivedCommands" -> Unit
+                        "onResponseReceivedCommands" -> for (cmd in J.arr(c)) {
+                            J.at(cmd, "/appendContinuationItemsAction/continuationItems")?.let(::walk)
+                            J.at(cmd, "/reloadContinuationItemsCommand/continuationItems")?.let(::walk)
+                        }
+                        "frameworkUpdates", "topbar", "header", "engagementPanels", "playerOverlays", "menu", "endScreen" -> Unit
                         else -> walk(c)
                     }
                 }

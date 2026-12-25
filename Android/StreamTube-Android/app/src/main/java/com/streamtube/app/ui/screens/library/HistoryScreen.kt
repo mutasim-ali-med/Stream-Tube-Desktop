@@ -64,6 +64,7 @@ import com.streamtube.app.ui.components.BackTopBar
 import com.streamtube.app.ui.components.StateMessage
 import com.streamtube.app.ui.components.VideoRow
 import com.streamtube.app.ui.theme.StreamTubeTheme
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.LocalDate
@@ -92,11 +93,25 @@ fun HistoryScreen() {
     val settings = LocalSettings.current
     val history by c.library.history.collectAsState(null)
     val progress by c.library.progress.collectAsState(emptyMap())
+    val account by c.account.account.collectAsState(null)
+    val syncing by c.accountSync.running.collectAsState()
+    var refreshing by remember { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     var confirmClear by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val refresh: () -> Unit = {
+        if (!refreshing) {
+            refreshing = true
+            scope.launch {
+                try {
+                    if (account != null) c.scope.async { c.accountSync.sync(replace = true) }.await()
+                    else kotlinx.coroutines.delay(400)
+                } finally { refreshing = false }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize()) {
         BackTopBar("History") {
@@ -149,27 +164,29 @@ fun HistoryScreen() {
             val q = query.trim().lowercase()
             list.orEmpty().filter { q.isEmpty() || it.title.lowercase().contains(q) || it.channelName.lowercase().contains(q) }
         }
-        when {
-            list == null -> Unit
-            filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                StateMessage(
-                    Icons.Outlined.History,
-                    if (query.isNotBlank()) "No matches" else "No watch history",
-                    if (query.isNotBlank()) "Nothing in your history matches \"$query\"." else "Videos you watch will show up here.",
-                )
-            }
-            else -> {
-                val groups = remember(filtered) { filtered.groupBy { dayLabel(it.watchedAt) } }
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
-                    groups.forEach { (label, entries) ->
-                        item(key = "h-$label") {
-                            Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp))
-                        }
-                        items(entries, key = { it.videoId }) { e ->
-                            HistoryItem(e, progress[e.videoId] ?: 0f, Modifier.animateItem()) {
-                                scope.launch { c.library.removeFromHistory(e.videoId) }
-                                actions.toast("Removed from watch history", "Undo") {
-                                    scope.launch { c.db.history().upsert(e) }
+        com.streamtube.app.ui.components.RefreshBox(refreshing || syncing, refresh, 0.dp, Modifier.weight(1f)) {
+            when {
+                list == null -> Unit
+                filtered.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    StateMessage(
+                        Icons.Outlined.History,
+                        if (query.isNotBlank()) "No matches" else "No watch history",
+                        if (query.isNotBlank()) "Nothing in your history matches \"$query\"." else "Videos you watch will show up here.",
+                    )
+                }
+                else -> {
+                    val groups = remember(filtered) { filtered.groupBy { dayLabel(it.watchedAt) } }
+                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 24.dp)) {
+                        groups.forEach { (label, entries) ->
+                            item(key = "h-$label") {
+                                Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, top = 16.dp, bottom = 6.dp))
+                            }
+                            items(entries, key = { it.videoId }) { e ->
+                                HistoryItem(e, progress[e.videoId] ?: 0f, Modifier.animateItem()) {
+                                    scope.launch { c.library.removeFromHistory(e.videoId) }
+                                    actions.toast("Removed from watch history", "Undo") {
+                                        scope.launch { c.db.history().upsert(e) }
+                                    }
                                 }
                             }
                         }
