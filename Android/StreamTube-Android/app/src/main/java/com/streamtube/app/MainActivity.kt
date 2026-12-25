@@ -117,6 +117,10 @@ class MainActivity : ComponentActivity(), ActivityHooks {
 
     // --------------------------------------------------------------- fullscreen
 
+    private fun setOrientationSafe(orientation: Int) {
+        runCatching { requestedOrientation = orientation }
+    }
+
     override fun setFullscreen(on: Boolean, portraitVideo: Boolean) {
         val controller = WindowCompat.getInsetsController(window, window.decorView)
         orientationListener?.disable()
@@ -128,7 +132,7 @@ class MainActivity : ComponentActivity(), ActivityHooks {
             controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             controller.hide(WindowInsetsCompat.Type.systemBars())
             if (!portraitVideo) {
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                setOrientationSafe(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE)
                 if (autoRotateOn()) {
                     val exit = RotationExit(naturalLandscape(), startArmed = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE)
                     exitListener = object : OrientationEventListener(this) {
@@ -156,21 +160,21 @@ class MainActivity : ComponentActivity(), ActivityHooks {
             if (tablet) {
                 // Skip the portrait step unconditionally: the configuration may still
                 // report landscape here, and waiting for an upright tablet never ends.
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                setOrientationSafe(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
             } else if (fullscreen && resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
                 // Back to portrait now; follow the sensor again once the phone is held upright,
                 // so it doesn't flip straight back into fullscreen.
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                setOrientationSafe(ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT)
                 orientationListener = object : OrientationEventListener(this) {
                     override fun onOrientationChanged(o: Int) {
                         if (o != ORIENTATION_UNKNOWN && (o <= 25 || o >= 335)) {
-                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                            setOrientationSafe(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
                             disable()
                         }
                     }
-                }.also { if (it.canDetectOrientation()) it.enable() else requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+                }.also { if (it.canDetectOrientation()) it.enable() else setOrientationSafe(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) }
             } else {
-                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                setOrientationSafe(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED)
             }
         }
         fullscreen = on
