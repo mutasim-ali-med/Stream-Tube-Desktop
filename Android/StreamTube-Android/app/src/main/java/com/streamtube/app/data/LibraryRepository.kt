@@ -57,13 +57,19 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
         var added = 0
         for (v in videos) {
             val old = db.history().get(v.id)
-            if (old != null) { anchor = minOf(anchor, old.watchedAt); continue }
+            if (old != null) {
+                anchor = minOf(anchor, old.watchedAt)
+                if (v.watchedPositionMs > 0L && old.positionMs == 0L) {
+                    db.history().upsert(old.copy(positionMs = v.watchedPositionMs, durationSec = old.durationSec.takeIf { it > 0L } ?: v.durationSec))
+                }
+                continue
+            }
             anchor -= 1000
             db.history().upsert(
                 HistoryEntry(
                     videoId = v.id, title = v.title, channelName = v.channelName, channelUrl = v.channelUrl,
                     thumbnail = v.thumbnail, durationSec = v.durationSec, watchedAt = anchor,
-                    positionMs = 0, watchCount = 1, isShort = v.isShort,
+                    positionMs = v.watchedPositionMs, watchCount = 1, isShort = v.isShort,
                 )
             )
             added++
@@ -81,7 +87,8 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
             HistoryEntry(
                 videoId = v.id, title = v.title, channelName = v.channelName, channelUrl = v.channelUrl,
                 thumbnail = v.thumbnail, durationSec = v.durationSec, watchedAt = anchor,
-                positionMs = progressById[v.id] ?: 0L, watchCount = 1, isShort = v.isShort,
+                positionMs = if (v.watchedPositionMs > 0L) v.watchedPositionMs else (progressById[v.id] ?: 0L),
+                watchCount = 1, isShort = v.isShort,
             )
         }
         db.history().replaceAll(entries)

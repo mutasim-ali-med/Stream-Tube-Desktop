@@ -234,4 +234,100 @@ class AccountSyncTest {
         db.feed().pruneUnsubscribed()
         assertEquals(listOf("vidB"), db.feed().latest(10).map { it.videoId })
     }
+
+    @Test fun itemsCollectParsesWatchedProgressFromWebLockupAndTv() {
+        val json = InnerTube.parse(
+            """
+            {
+              "contents": [
+                {
+                  "videoRenderer": {
+                    "videoId": "webHist1",
+                    "title": { "simpleText": "Web video" },
+                    "lengthText": { "simpleText": "10:00" },
+                    "navigationEndpoint": { "watchEndpoint": { "videoId": "webHist1", "startTimeSeconds": "83" } },
+                    "thumbnailOverlays": [
+                      { "thumbnailOverlayResumePlaybackRenderer": { "percentDurationWatched": 15 } }
+                    ]
+                  }
+                },
+                {
+                  "lockupViewModel": {
+                    "contentId": "lockupHist1",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "contentImage": {
+                      "thumbnailViewModel": {
+                        "overlays": [
+                          { "thumbnailBadgeViewModel": { "text": "10:00" } },
+                          { "thumbnailOverlayProgressBarViewModel": { "startPercent": 45 } }
+                        ]
+                      }
+                    },
+                    "metadata": {
+                      "lockupMetadataViewModel": {
+                        "title": { "content": "Lockup video" }
+                      }
+                    }
+                  }
+                },
+                {
+                  "tileRenderer": {
+                    "contentId": "tvHist1",
+                    "metadata": { "tileMetadataRenderer": { "title": { "simpleText": "TV video" } } },
+                    "header": {
+                      "tileHeaderRenderer": {
+                        "thumbnail": {
+                          "overlays": [
+                            { "thumbnailOverlayTimeStatusRenderer": { "text": { "simpleText": "10:00" } } },
+                            { "thumbnailOverlayResumePlaybackRenderer": { "percentDurationWatched": 30 } }
+                          ]
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "videoRenderer": {
+                    "videoId": "noProg1",
+                    "title": { "simpleText": "No progress" }
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val byId = Items.collect(json).items.filterIsInstance<VideoItem>().associateBy { it.id }
+        assertEquals(83_000L, byId["webHist1"]?.watchedPositionMs)
+        assertEquals(270_000L, byId["lockupHist1"]?.watchedPositionMs)
+        assertEquals(180_000L, byId["tvHist1"]?.watchedPositionMs)
+        assertEquals(0L, byId["noProg1"]?.watchedPositionMs)
+    }
+
+    @Test fun importAndReplaceHistoryPersistSyncedWatchProgress() = runBlocking {
+        lib.recordWatch(v("hasLocal").copy(durationSec = 600))
+        db.history().setPosition("hasLocal", 45_000L)
+        lib.recordWatch(v("zeroLocal"))
+
+        val imported = lib.importHistory(
+            listOf(
+                v("freshSynced").copy(durationSec = 600, watchedPositionMs = 120_000L),
+                v("hasLocal").copy(durationSec = 600, watchedPositionMs = 99_000L),
+                v("zeroLocal").copy(durationSec = 600, watchedPositionMs = 180_000L),
+            )
+        )
+        assertEquals(1, imported)
+        assertEquals(120_000L, db.history().get("freshSynced")!!.positionMs)
+        assertEquals(45_000L, db.history().get("hasLocal")!!.positionMs)
+        assertEquals(180_000L, db.history().get("zeroLocal")!!.positionMs)
+        assertEquals(600L, db.history().get("zeroLocal")!!.durationSec)
+
+        lib.replaceHistory(
+            listOf(
+                v("freshSynced").copy(durationSec = 600, watchedPositionMs = 240_000L),
+                v("hasLocal").copy(durationSec = 600, watchedPositionMs = 0L),
+            )
+        )
+        assertEquals(240_000L, db.history().get("freshSynced")!!.positionMs)
+        assertEquals(45_000L, db.history().get("hasLocal")!!.positionMs)
+    }
 }

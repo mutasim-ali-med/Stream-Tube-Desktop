@@ -24,6 +24,7 @@ data class VideoItem(
     val isUpcoming: Boolean = false,
     val isShort: Boolean = false,
     val verified: Boolean = false,
+    val watchedPositionMs: Long = 0L,
 ) : ContentItem {
     override val key: String get() = "v:$id"
     val url: String get() = "https://www.youtube.com/watch?v=$id"

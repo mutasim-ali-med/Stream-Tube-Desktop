@@ -63,6 +63,23 @@ internal object Items {
 
     private fun oneLine(s: String) = s.split('\n', '\r', ' ', ' ').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
 
+    internal fun watchedPositionMs(node: JsonElement, videoId: String, durationSec: Long): Long {
+        val exactSec = J.findAll(node, "watchEndpoint")
+            .firstOrNull { J.str(it["videoId"]) == videoId }
+            ?.get("startTimeSeconds")
+            ?.let { J.double(it) ?: J.str(it)?.toDoubleOrNull() }
+            ?.takeIf { it.isFinite() && it > 0.0 && (durationSec <= 0L || it <= durationSec.toDouble()) }
+        if (exactSec != null) return (exactSec * 1000.0).toLong()
+
+        if (durationSec <= 0L) return 0L
+        val pctNode = J.find(node, "thumbnailOverlayResumePlaybackRenderer")?.get("percentDurationWatched")
+            ?: J.find(node, "thumbnailOverlayProgressBarViewModel")?.get("startPercent")
+        val pct = (J.double(pctNode) ?: J.str(pctNode)?.toDoubleOrNull())
+            ?.takeIf { it.isFinite() && it in 0.0..100.0 }
+            ?: return 0L
+        return (durationSec * 1000.0 * pct / 100.0).toLong()
+    }
+
     fun videoRenderer(r: JsonElement): VideoItem? {
         if (J.isAd(r)) return null
         val id = J.str(r["videoId"]) ?: return null
@@ -84,15 +101,17 @@ internal object Items {
         val published = J.optText(r["publishedTimeText"])
         val views = J.optText(r["shortViewCountText"]) ?: J.optText(r["viewCountText"])
         val avatar = J.at(r, "/channelThumbnailSupportedRenderers/channelThumbnailWithLinkRenderer/thumbnail") ?: r["channelThumbnail"]
+        val dur = J.parseDuration(duration) ?: 0
         return VideoItem(
             id = id, title = oneLine(title), channelName = oneLine(J.text(owner)),
             channelUrl = channelId?.let(::channelUrl) ?: canonicalChannel.orEmpty(), channelAvatar = J.smallThumb(avatar),
             thumbnail = J.bestThumb(r["thumbnail"]) ?: VideoItem.thumbnailFor(id),
-            durationSec = J.parseDuration(duration) ?: 0, viewCount = J.parseCount(views),
+            durationSec = dur, viewCount = J.parseCount(views),
             uploadedText = published, uploadedAt = J.parseRelativeTime(published),
             isLive = live, isUpcoming = r["upcomingEventData"] != null,
             isShort = J.at(r, "/navigationEndpoint/reelWatchEndpoint") != null,
             verified = badges.contains("VERIFIED"),
+            watchedPositionMs = watchedPositionMs(r, id, dur),
         )
     }
 
@@ -138,12 +157,13 @@ internal object Items {
         val views = parts.firstOrNull { it.lowercase().let { l -> "view" in l || "watching" in l } }
             ?: parts.drop(1).firstOrNull { it != published && it.firstOrNull()?.isDigit() == true }
         val channel = parts.firstOrNull { it != views && it != published }.orEmpty()
-        val dur = J.parseDuration(badge)
+        val durSec = J.parseDuration(badge) ?: 0
         return VideoItem(
             id = id, title = oneLine(J.text(meta["title"])), channelName = channel,
             channelUrl = channelId?.let(::channelUrl).orEmpty(),
-            thumbnail = J.bestThumb(images) ?: VideoItem.thumbnailFor(id), durationSec = dur ?: 0,
+            thumbnail = J.bestThumb(images) ?: VideoItem.thumbnailFor(id), durationSec = durSec,
             viewCount = J.parseCount(views), uploadedText = published, uploadedAt = J.parseRelativeTime(published), isLive = live,
+            watchedPositionMs = watchedPositionMs(t, id, durSec),
         )
     }
 
@@ -186,13 +206,15 @@ internal object Items {
                 val duration = badges.firstOrNull { J.parseDuration(it) != null }
                 val pub = published ?: others.firstOrNull { J.parseRelativeTime(it) != null }
                 val v = views ?: others.firstOrNull { it != pub && it != channelName && it.firstOrNull()?.isDigit() == true }
+                val durSec = J.parseDuration(duration) ?: 0
                 VideoItem(
                     id = id, title = oneLine(title), channelName = oneLine(channelName.orEmpty()),
                     channelUrl = channelId?.let(::channelUrl).orEmpty(), channelAvatar = avatar,
-                    thumbnail = thumbnail ?: VideoItem.thumbnailFor(id), durationSec = J.parseDuration(duration) ?: 0,
+                    thumbnail = thumbnail ?: VideoItem.thumbnailFor(id), durationSec = durSec,
                     viewCount = J.parseCount(v), uploadedText = pub, uploadedAt = J.parseRelativeTime(pub),
                     isLive = live, isUpcoming = badges.any { it.equals("upcoming", true) },
                     isShort = type == "LOCKUP_CONTENT_TYPE_SHORT",
+                    watchedPositionMs = watchedPositionMs(l, id, durSec),
                 )
             }
             "LOCKUP_CONTENT_TYPE_PLAYLIST", "LOCKUP_CONTENT_TYPE_PODCAST", "LOCKUP_CONTENT_TYPE_ALBUM",
