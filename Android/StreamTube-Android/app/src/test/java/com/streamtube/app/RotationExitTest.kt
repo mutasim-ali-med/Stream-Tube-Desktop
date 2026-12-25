@@ -2,7 +2,11 @@ package com.streamtube.app
 
 import androidx.compose.ui.unit.dp
 import com.streamtube.app.ui.RotationExit
+import com.streamtube.app.ui.screens.watch.PlayerSheetState
+import com.streamtube.app.ui.screens.watch.SheetProgress
 import com.streamtube.app.ui.screens.watch.expandedVideoHeight
+import com.streamtube.app.ui.screens.watch.fullscreenPanelWidth
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -57,5 +61,34 @@ class RotationExitTest {
         assertEquals(384f, expandedVideoHeight(fs = false, wide = false, fullH = 640.dp, videoWExpanded = 360.dp, aspect = 0.5625f).value, 0.01f)
         assertEquals(0f, expandedVideoHeight(fs = false, wide = false, fullH = 0.dp, videoWExpanded = 640.dp, aspect = 16f / 9f).value, 0.01f)
         assertEquals(90f, expandedVideoHeight(fs = false, wide = false, fullH = 150.dp, videoWExpanded = 400.dp, aspect = 16f / 9f).value, 0.01f)
+    }
+
+    @Test fun fullscreenPanelWidthLeavesRoomForPlayerControls() {
+        assertEquals(0f, fullscreenPanelWidth(360.dp).value, 0.01f)
+        val compact = fullscreenPanelWidth(640.dp).value
+        assertEquals(268.8f, compact, 0.01f)
+        assertTrue(640f - compact > 360f)
+        assertEquals(440f, fullscreenPanelWidth(1200.dp).value, 0.01f)
+    }
+
+    @Test fun sheetProgressAndGestureStateStayClean() = runBlocking {
+        val progress = SheetProgress(1f)
+        progress.dragBy(0.5f)
+        assertEquals(1f, progress.value, 0.001f)
+        progress.dragBy(-1.5f)
+        assertEquals(0f, progress.value, 0.001f)
+        progress.snapTo(0.4f)
+        assertEquals(0.4f, progress.value, 0.001f)
+        progress.stop()
+        assertEquals(0.4f, progress.targetValue, 0.001f)
+
+        val sheet = PlayerSheetState(screenWidthDp = 360)
+        sheet.pullUp = 0.7f
+        sheet.dismiss = 0.3f
+        sheet.fsPull = 0.5f
+        sheet.clearTransientGestures()
+        assertEquals(0f, sheet.pullUp, 0.001f)
+        assertEquals(0f, sheet.dismiss, 0.001f)
+        assertEquals(0f, sheet.fsPull, 0.001f)
     }
 }

@@ -27,16 +27,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.displayCutoutPadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -107,6 +111,7 @@ import com.streamtube.app.player.PlayerManager
 import com.streamtube.app.player.PlayerState
 import com.streamtube.app.ui.FocusSurface
 import com.streamtube.app.ui.LocalSettings
+import com.streamtube.app.ui.components.rememberBranding
 import com.streamtube.app.util.Format
 import com.streamtube.app.util.speed
 import kotlinx.coroutines.delay
@@ -144,6 +149,7 @@ fun PlayerControls(
     onSwipeRelease: () -> Unit = {},
     /** Fullscreen: tapping the title opens the description beside the video, as on YouTube. */
     onTitleClick: () -> Unit = {},
+    sidePanelOpen: Boolean = false,
 ) {
     val appActions = com.streamtube.app.ui.LocalActions.current
     val container = com.streamtube.app.ui.LocalContainer.current
@@ -336,18 +342,32 @@ fun PlayerControls(
         }
 
         // Main controls.
+        val branding = state.current?.let { rememberBranding(it) }
+        val playerTitle = branding?.title
+            ?: state.details?.title?.takeIf { it.isNotBlank() }
+            ?: state.current?.title.orEmpty()
         AnimatedVisibility(
             visible = visible || scrubMs != null,
             enter = fadeIn(tween(150)),
             exit = fadeOut(tween(150)),
             modifier = Modifier.fillMaxSize(),
         ) {
-            val fsPad = if (fullscreen) Modifier.displayCutoutPadding().navigationBarsPadding() else Modifier
+            val horizontalSides = if (sidePanelOpen) WindowInsetsSides.Start else WindowInsetsSides.Horizontal
+            val topFsPad = if (fullscreen) {
+                Modifier
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(horizontalSides + WindowInsetsSides.Top))
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(horizontalSides))
+            } else Modifier
+            val bottomFsPad = if (fullscreen) {
+                Modifier
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(horizontalSides + WindowInsetsSides.Bottom))
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(horizontalSides + WindowInsetsSides.Bottom))
+            } else Modifier
             Box(Modifier.fillMaxSize()) {
                 Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.32f)))
                 // Top row
                 Row(
-                    fsPad.fillMaxWidth().align(Alignment.TopStart).padding(horizontal = 4.dp, vertical = if (fullscreen) 12.dp else 2.dp),
+                    topFsPad.fillMaxWidth().align(Alignment.TopStart).padding(horizontal = 4.dp, vertical = if (fullscreen) 12.dp else 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(Modifier.padding(6.dp)) {
@@ -355,7 +375,7 @@ fun PlayerControls(
                     }
                     if (fullscreen && settings.showTitleInPlayer) {
                         Column(Modifier.weight(1f).padding(start = 4.dp).clip(RoundedCornerShape(8.dp)).clickable { interaction++; onTitleClick() }.padding(horizontal = 4.dp, vertical = 2.dp)) {
-                            Text(state.current?.title.orEmpty(), color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(playerTitle, color = Color.White, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(state.current?.channelName.orEmpty(), color = Color.White.copy(alpha = 0.75f), style = MaterialTheme.typography.bodySmall, maxLines = 1)
                         }
                     } else Spacer(Modifier.weight(1f))
@@ -401,7 +421,7 @@ fun PlayerControls(
                 }
 
                 // Center row
-                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fullscreen) 56.dp else 36.dp)) {
+                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fullscreen && maxWidth > 420.dp) 56.dp else 36.dp)) {
                     CircleButton(Icons.Rounded.SkipPrevious, "Previous", 52.dp, enabled = state.hasPrevious || progress.positionMs > 3000) { manager.previous(); interaction++ }
                     Box(Modifier.size(68.dp), contentAlignment = Alignment.Center) {
                         if (state.buffering || state.loading) {
@@ -431,7 +451,7 @@ fun PlayerControls(
                     state.current?.isLive == true -> 10.dp
                     else -> SeekbarHeight
                 }
-                Column(fsPad.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = bottomPadding)) {
+                Column(bottomFsPad.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = bottomPadding)) {
                     Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                             val live = state.current?.isLive == true
