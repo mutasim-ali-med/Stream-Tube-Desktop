@@ -71,12 +71,13 @@ fun VideoMenuSheet(
     val actions = LocalActions.current
     // Actions run on the app scope (c.scope): each item closes the menu, which would cancel a scope of its own first.
     val playing = c.player.state.collectAsState().value.current != null
+    val branding = rememberBranding(video)
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            VideoThumbnail(video, Modifier.width(112.dp), shape = RoundedCornerShape(8.dp), showBadges = false)
+            VideoThumbnail(video, Modifier.width(112.dp), shape = RoundedCornerShape(8.dp), thumbnailOverride = branding.thumbnail, showBadges = false)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(video.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(branding.title ?: video.title, style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Text(video.channelName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
         }

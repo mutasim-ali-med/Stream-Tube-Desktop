@@ -63,6 +63,7 @@ import com.streamtube.app.ui.components.NameDialog
 import com.streamtube.app.ui.components.PlaylistThumb
 import com.streamtube.app.ui.components.SectionHeader
 import com.streamtube.app.ui.components.VideoThumbnail
+import com.streamtube.app.ui.components.rememberBranding
 import com.streamtube.app.ui.theme.StreamTubeTheme
 import kotlinx.coroutines.launch
 
@@ -123,15 +124,16 @@ fun LibraryScreen() {
                     else -> LazyRow(state = historyRow, contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(list, key = { it.videoId }) { h ->
                             val v = h.toVideo()
+                            val branding = rememberBranding(v)
                             Column(
                                 Modifier.width(160.dp).clip(RoundedCornerShape(8.dp))
                                     .combinedClickable(onClick = { actions.playVideo(v) }, onLongClick = { actions.showVideoMenu(v, fromHistory = true) })
                                     .animateItem(),
                             ) {
-                                VideoThumbnail(v, Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), progress = progress[v.id] ?: 0f)
+                                VideoThumbnail(v, Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), thumbnailOverride = branding.thumbnail, progress = progress[v.id] ?: 0f)
                                 Row {
                                     Column(Modifier.weight(1f).padding(top = 6.dp)) {
-                                        Text(v.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(branding.title ?: v.title, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                         Text(v.channelName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     Icon(

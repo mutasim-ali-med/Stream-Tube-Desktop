@@ -91,6 +91,7 @@ import com.streamtube.app.player.PlayerManager
 import com.streamtube.app.ui.LocalContainer
 import com.streamtube.app.ui.LocalSettings
 import com.streamtube.app.ui.components.rememberBranding
+import com.streamtube.app.ui.components.thumbnailCandidates
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -463,9 +464,17 @@ fun PlayerSheet(
             ) {
                 Box(Modifier.fillMaxSize().padding(end = sideW)) {
                     if (state.audioOnly || state.details == null && state.loading) {
+                        val coverBranding = rememberBranding(current)
+                        val candidates = remember(current.id, current.thumbnail, current.isLive, current.isUpcoming, current.isShort, coverBranding.thumbnail) {
+                            thumbnailCandidates(current, coverBranding.thumbnail)
+                        }
+                        var idx by remember(candidates) { mutableIntStateOf(0) }
                         coil3.compose.AsyncImage(
-                            model = current.thumbnail, contentDescription = null,
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+                            model = candidates.getOrNull(idx),
+                            contentDescription = null,
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            onError = { if (idx + 1 < candidates.size) idx++ },
+                            modifier = Modifier.fillMaxSize(),
                         )
                     }
                     if (!state.audioOnly) {

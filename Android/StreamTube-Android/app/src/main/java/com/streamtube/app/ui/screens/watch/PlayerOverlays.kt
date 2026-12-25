@@ -53,6 +53,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import com.streamtube.app.ui.components.VideoThumbnail
+import com.streamtube.app.ui.components.rememberBranding
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,15 +107,16 @@ fun UpNextOverlay(state: PlayerState, manager: PlayerManager, fullscreen: Boolea
     val next = state.upNext
     AnimatedVisibility(state.autoplayIn > 0 && next != null, modifier.fillMaxSize(), enter = fadeIn(), exit = fadeOut()) {
         val v = next ?: return@AnimatedVisibility
+        val branding = rememberBranding(v)
         Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.8f)).clickable(enabled = false) {}, contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(12.dp)) {
                 Text("Up next in ${state.autoplayIn}", color = Color.White.copy(alpha = 0.85f), fontSize = 14.sp)
                 Spacer(Modifier.height(if (fullscreen) 12.dp else 6.dp))
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { manager.playUpNext() }) {
-                    AsyncImage(v.thumbnail, null, contentScale = ContentScale.Crop, modifier = Modifier.width(if (fullscreen) 200.dp else 120.dp).aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
+                    VideoThumbnail(v, Modifier.width(if (fullscreen) 200.dp else 120.dp), shape = RoundedCornerShape(8.dp), thumbnailOverride = branding.thumbnail, showBadges = false)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.width(if (fullscreen) 260.dp else 170.dp)) {
-                        Text(v.title, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (fullscreen) 16.sp else 14.sp)
+                        Text(branding.title ?: v.title, color = Color.White, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis, fontSize = if (fullscreen) 16.sp else 14.sp)
                         Text(v.channelName, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
                     }
                 }
@@ -150,16 +153,11 @@ fun MoreVideosShelf(related: List<VideoItem>, onPlay: (VideoItem) -> Unit, onClo
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(related, key = { it.id }) { v ->
+                val branding = rememberBranding(v)
                 Column(Modifier.width(240.dp).clip(RoundedCornerShape(8.dp)).clickable { onPlay(v) }) {
-                    Box {
-                        AsyncImage(v.thumbnail, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9f).clip(RoundedCornerShape(8.dp)))
-                        if (v.durationSec > 0) Text(
-                            Format.duration(v.durationSec), color = Color.White, fontSize = 11.sp,
-                            modifier = Modifier.align(Alignment.BottomEnd).padding(5.dp).background(Color.Black.copy(alpha = 0.75f), RoundedCornerShape(3.dp)).padding(horizontal = 4.dp, vertical = 1.dp),
-                        )
-                    }
+                    VideoThumbnail(v, Modifier.fillMaxWidth(), shape = RoundedCornerShape(8.dp), thumbnailOverride = branding.thumbnail)
                     Spacer(Modifier.height(6.dp))
-                    Text(v.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(branding.title ?: v.title, color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(v.channelName, color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp, maxLines = 1)
                 }
             }

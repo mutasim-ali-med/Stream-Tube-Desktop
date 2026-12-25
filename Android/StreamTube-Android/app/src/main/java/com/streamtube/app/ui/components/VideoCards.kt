@@ -38,8 +38,10 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,6 +60,7 @@ import com.streamtube.app.data.model.ContentItem
 import com.streamtube.app.data.model.PlaylistItem
 import com.streamtube.app.data.model.VideoItem
 import com.streamtube.app.data.services.Branding
+import com.streamtube.app.data.services.DeArrow
 import com.streamtube.app.ui.LocalActions
 import com.streamtube.app.ui.LocalContainer
 import com.streamtube.app.ui.LocalSettings
@@ -65,17 +68,36 @@ import com.streamtube.app.ui.theme.StreamTubeTheme
 import com.streamtube.app.util.Format
 import kotlinx.coroutines.launch
 
+/** Ordered thumbnail URLs to try: DeArrow override -> YouTube mid-video frame -> original. */
+internal fun thumbnailCandidates(video: VideoItem, override: String?): List<String> = buildList {
+    if (!override.isNullOrBlank()) {
+        add(override)
+        if (!video.isLive && !video.isUpcoming && !video.isShort && video.id.isNotBlank()) {
+            add("https://i.ytimg.com/vi/${video.id}/hq2.jpg")
+        }
+    }
+    if (video.thumbnail.isNotBlank()) add(video.thumbnail)
+}.distinct()
+
 /** DeArrow's community title and thumbnail for [video], when turned on in Settings. */
 @Composable
 fun rememberBranding(video: VideoItem): Branding {
     val s = LocalSettings.current
     val c = LocalContainer.current
     if (!s.daTitles && !s.daThumbnails) return Branding(null, null)
-    val initial = remember(video.id) { c.deArrow.cached(video.id) ?: Branding(null, null) }
-    val b by produceState(initial, video.id) {
-        value = runCatching { c.deArrow.branding(s.daServer, s.daThumbServer, video.id) }.getOrDefault(Branding(null, null))
+    val initial = remember(video.id, s.daServer, s.daThumbServer) {
+        c.deArrow.cached(s.daServer, s.daThumbServer, video.id) ?: Branding(null, null)
     }
-    return Branding(b.title.takeIf { s.daTitles }, b.thumbnail.takeIf { s.daThumbnails })
+    val b by produceState(initial, video.id, s.daServer, s.daThumbServer) {
+        value = runCatching { c.deArrow.branding(s.daServer, s.daThumbServer, video.id) }
+            .getOrElse { Branding(null, DeArrow.autoThumbnailUrl(s.daThumbServer, video.id)) }
+    }
+    val allowThumb = s.daThumbnails && !video.isLive && !video.isUpcoming && !b.keepOriginalThumbnail
+    return Branding(
+        title = b.title.takeIf { s.daTitles },
+        thumbnail = b.thumbnail.takeIf { allowThumb },
+        keepOriginalThumbnail = b.keepOriginalThumbnail,
+    )
 }
 
 @Composable
@@ -92,11 +114,16 @@ fun VideoThumbnail(
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     val extra = StreamTubeTheme.extra
+    val candidates = remember(video.id, video.thumbnail, video.isLive, video.isUpcoming, video.isShort, thumbnailOverride) {
+        thumbnailCandidates(video, thumbnailOverride)
+    }
+    var idx by remember(candidates) { mutableIntStateOf(0) }
     Box(modifier.aspectRatio(16f / 9f).clip(shape).background(extra.skeleton)) {
         AsyncImage(
-            model = thumbnailOverride ?: video.thumbnail,
+            model = candidates.getOrNull(idx),
             contentDescription = null,
             contentScale = ContentScale.Crop,
+            onError = { if (idx + 1 < candidates.size) idx++ },
             modifier = Modifier.fillMaxSize(),
         )
         if (showBadges) {
@@ -287,9 +314,16 @@ fun ShortCard(video: VideoItem, list: List<VideoItem>, modifier: Modifier = Modi
                 sink = 0.96f, highlight = false,
             )
     ) {
+        val candidates = remember(video.id, video.thumbnail, branding.thumbnail) {
+            listOfNotNull(branding.thumbnail, "https://i.ytimg.com/vi/${video.id}/oar2.jpg", video.thumbnail.takeIf { it.isNotBlank() }).distinct()
+        }
+        var idx by remember(candidates) { mutableIntStateOf(0) }
         AsyncImage(
-            model = branding.thumbnail ?: "https://i.ytimg.com/vi/${video.id}/oar2.jpg",
-            contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize(),
+            model = candidates.getOrNull(idx),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            onError = { if (idx + 1 < candidates.size) idx++ },
+            modifier = Modifier.fillMaxSize(),
         )
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.75f))))
         Column(Modifier.align(Alignment.BottomStart).padding(10.dp)) {
