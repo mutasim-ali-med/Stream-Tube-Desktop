@@ -515,25 +515,27 @@ class AccountSyncTest {
         lib.subscribe(chWeb)
         lib.subscribe(chRss)
         db.feed().upsert(
-            listOf(FeedVideo("rssVid1", chRss.url, chRss.name, "Old RSS", "", 615L, 5L, System.currentTimeMillis() - 5_000L, false))
+            listOf(FeedVideo("rssVid12345", chRss.url, chRss.name, "Old RSS", "", 615L, 5L, System.currentTimeMillis() - 5_000L, false))
         )
         val rssXml = """
             <?xml version="1.0" encoding="UTF-8"?>
             <feed xmlns:yt="http://www.youtube.com/xml/schemas/2015" xmlns:media="http://search.yahoo.com/mrss/" xmlns="http://www.w3.org/2005/Atom">
+              <id>yt:channel:${chRss.id}</id>
+              <yt:channelId>${chRss.id}</yt:channelId>
               <title>RSS Ch</title>
               <author><name>RSS Ch</name><uri>${chRss.url}</uri></author>
               <entry>
-                <id>yt:video:rssVid1</id>
-                <yt:videoId>rssVid1</yt:videoId>
+                <id>yt:video:rssVid12345</id>
+                <yt:videoId>rssVid12345</yt:videoId>
                 <yt:channelId>${chRss.id}</yt:channelId>
                 <title>Updated RSS Title</title>
-                <link rel="alternate" href="https://www.youtube.com/watch?v=rssVid1"/>
+                <link rel="alternate" href="https://www.youtube.com/watch?v=rssVid12345"/>
                 <author><name>RSS Ch</name><uri>${chRss.url}</uri></author>
                 <published>2026-12-24T12:00:00+00:00</published>
                 <updated>2026-12-24T12:00:00+00:00</updated>
                 <media:group>
                   <media:title>Updated RSS Title</media:title>
-                  <media:thumbnail url="https://i.ytimg.com/vi/rssVid1/hqdefault.jpg" width="480" height="360"/>
+                  <media:thumbnail url="https://i.ytimg.com/vi/rssVid12345/hqdefault.jpg" width="480" height="360"/>
                   <media:community><media:statistics views="42"/></media:community>
                 </media:group>
               </entry>
@@ -552,7 +554,7 @@ class AccountSyncTest {
                     if (id == chWeb.id) {
                         listOf(
                             VideoItem(
-                                id = "webVid1", title = "Web Upload", channelName = chWeb.name,
+                                id = "webVid12345", title = "Web Upload", channelName = chWeb.name,
                                 channelUrl = chWeb.url, durationSec = 512L, viewCount = 99L,
                                 uploadedAt = System.currentTimeMillis() - 1_000L,
                             )
@@ -562,9 +564,9 @@ class AccountSyncTest {
             )
             assertEquals(0, repo.refresh())
             val stored = db.feed().latest(10).associateBy { it.videoId }
-            assertEquals(512L, stored["webVid1"]?.durationSec)
-            assertEquals("Updated RSS Title", stored["rssVid1"]?.title)
-            assertEquals(615L, stored["rssVid1"]?.durationSec)
+            assertEquals(512L, stored["webVid12345"]?.durationSec)
+            assertEquals("Updated RSS Title", stored["rssVid12345"]?.title)
+            assertEquals(615L, stored["rssVid12345"]?.durationSec)
         } finally {
             NewPipe.init(previous)
         }
