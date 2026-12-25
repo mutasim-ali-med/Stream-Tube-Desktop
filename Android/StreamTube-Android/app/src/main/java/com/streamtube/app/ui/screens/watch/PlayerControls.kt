@@ -192,6 +192,7 @@ fun PlayerControls(
     val latestSwipeRelease by rememberUpdatedState(onSwipeRelease)
 
     BoxWithConstraints(modifier.fillMaxSize()) {
+        val controlsW = maxWidth
         // Gesture layer.
         Box(
             Modifier.fillMaxSize()
@@ -421,7 +422,7 @@ fun PlayerControls(
                 }
 
                 // Center row
-                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fullscreen && maxWidth > 420.dp) 56.dp else 36.dp)) {
+                Row(Modifier.align(Alignment.Center), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (fullscreen && controlsW > 420.dp) 56.dp else 36.dp)) {
                     CircleButton(Icons.Rounded.SkipPrevious, "Previous", 52.dp, enabled = state.hasPrevious || progress.positionMs > 3000) { manager.previous(); interaction++ }
                     Box(Modifier.size(68.dp), contentAlignment = Alignment.Center) {
                         if (state.buffering || state.loading) {
