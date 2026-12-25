@@ -67,6 +67,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -85,6 +87,26 @@ class SubscriptionsViewModel(private val c: AppContainer) : ViewModel() {
     private val _refresh = MutableStateFlow(RefreshState())
     val refresh: StateFlow<RefreshState> = _refresh.asStateFlow()
     private var refreshedOnce = false
+
+    init {
+        viewModelScope.launch {
+            combine(c.account.web, c.account.webPageId, c.account.tv) { w, pid, t -> Triple(w?.name, pid, t?.name) }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    refreshedOnce = false
+                    c.feed.lastRefresh = 0L
+                }
+        }
+        viewModelScope.launch {
+            c.accountSync.results.collect {
+                if (c.feed.lastRefresh == 0L) {
+                    refreshedOnce = false
+                    if (!subscriptions.value.isNullOrEmpty()) refresh()
+                }
+            }
+        }
+    }
 
     fun refreshIfStale(subs: List<Subscription>) {
         if (refreshedOnce || subs.isEmpty()) return

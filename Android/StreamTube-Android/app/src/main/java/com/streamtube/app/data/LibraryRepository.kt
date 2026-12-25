@@ -71,6 +71,23 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
         return added
     }
 
+    /** Replaces local watch history with [videos] (most recent first), keeping playback progress for matching videos. */
+    suspend fun replaceHistory(videos: List<VideoItem>): Int {
+        if (!settings.current.saveWatchHistory) return 0
+        val progressById = db.history().recent(500).associate { it.videoId to it.positionMs }
+        var anchor = System.currentTimeMillis()
+        val entries = videos.map { v ->
+            anchor -= 1000
+            HistoryEntry(
+                videoId = v.id, title = v.title, channelName = v.channelName, channelUrl = v.channelUrl,
+                thumbnail = v.thumbnail, durationSec = v.durationSec, watchedAt = anchor,
+                positionMs = progressById[v.id] ?: 0L, watchCount = 1, isShort = v.isShort,
+            )
+        }
+        db.history().replaceAll(entries)
+        return entries.size
+    }
+
     // Subscriptions
     val subscriptions: Flow<List<Subscription>> = db.subscriptions().all()
     fun isSubscribed(url: String): Flow<Boolean> = db.subscriptions().isSubscribed(url)
@@ -89,6 +106,15 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
     /** Adds channels that aren't subscribed yet; returns how many were new. */
     suspend fun importSubscriptions(list: List<Subscription>): Int =
         db.subscriptions().insertAll(list).count { it != -1L }
+
+    /** Replaces local subscriptions with [channels] and drops feed videos from removed channels. */
+    suspend fun replaceSubscriptions(channels: List<ChannelItem>) {
+        val rows = channels.map { c ->
+            Subscription(channelUrl = c.url, channelId = c.id.ifBlank { c.url.substringAfterLast('/') }, name = c.name, avatar = c.avatar)
+        }
+        db.subscriptions().replaceAll(rows)
+        db.feed().pruneUnsubscribed()
+    }
 
     // Playlists
     val playlists = db.playlists().summaries()
@@ -139,6 +165,17 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
             }
         }
         return added
+    }
+
+    /** Replaces local search history with [queries] (most recent first). */
+    suspend fun replaceSearches(queries: List<String>): Int {
+        if (!settings.current.saveSearchHistory) return 0
+        val seen = HashSet<String>()
+        val clean = queries.map { it.trim() }.filter { it.isNotEmpty() && seen.add(it.lowercase()) }
+        val base = System.currentTimeMillis()
+        val rows = clean.mapIndexed { idx, q -> SearchQuery(query = q, at = base - idx * 60_000L) }
+        db.misc().replaceSearches(rows)
+        return rows.size
     }
     suspend fun deleteSearch(q: String) = db.misc().deleteSearch(q)
     suspend fun clearSearches() = db.misc().clearSearches()

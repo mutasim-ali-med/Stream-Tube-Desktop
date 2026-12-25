@@ -6,7 +6,9 @@ import com.streamtube.app.data.PersonalFeed
 import com.streamtube.app.data.account.AccountRepository
 import com.streamtube.app.data.account.MemorySecureStore
 import com.streamtube.app.data.db.AppDatabase
+import com.streamtube.app.data.db.FeedVideo
 import com.streamtube.app.data.db.SearchQuery
+import com.streamtube.app.data.model.ChannelItem
 import com.streamtube.app.data.model.VideoItem
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -87,5 +89,39 @@ class AccountSyncTest {
         assertTrue(feed.hasMore)
         val next = feed.next().map { (it as VideoItem).id }
         assertTrue(next.isNotEmpty() && next.none { it in first })
+    }
+
+    @Test fun replaceSubscriptionsDropsOldChannelsAndPrunesFeed() = runBlocking {
+        val brandA = ChannelItem("https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa", "UCaaaaaaaaaaaaaaaaaaaaaa", "Brand A", null)
+        val brandB = ChannelItem("https://www.youtube.com/channel/UCbbbbbbbbbbbbbbbbbbbbbb", "UCbbbbbbbbbbbbbbbbbbbbbb", "Brand B", null)
+        lib.subscribe(brandA)
+        db.feed().upsert(
+            listOf(FeedVideo("vidA", brandA.url, "Brand A", "Old Video", "", 120, 100, System.currentTimeMillis(), false))
+        )
+        assertEquals(1, db.feed().latest(10).size)
+
+        lib.replaceSubscriptions(listOf(brandB))
+        assertEquals(listOf(brandB.url), db.subscriptions().list().map { it.channelUrl })
+        assertTrue(db.feed().latest(10).isEmpty())
+    }
+
+    @Test fun replaceHistorySwapsHistoryAndKeepsMatchingProgress() = runBlocking {
+        lib.recordWatch(v("vA"))
+        db.history().setPosition("vA", 5000)
+        lib.recordWatch(v("vShared"))
+        db.history().setPosition("vShared", 9000)
+
+        val count = lib.replaceHistory(listOf(v("vB"), v("vShared")))
+        assertEquals(2, count)
+        assertEquals(listOf("vB", "vShared"), db.history().recent(10).map { it.videoId })
+        assertEquals(9000L, db.history().get("vShared")!!.positionMs)
+        assertEquals(null, db.history().get("vA"))
+    }
+
+    @Test fun replaceSearchesSwapsQueries() = runBlocking {
+        db.misc().addSearch(SearchQuery("brand a query"))
+        val count = lib.replaceSearches(listOf("brand b query", "Brand B Query", "  "))
+        assertEquals(1, count)
+        assertEquals(listOf("brand b query"), db.misc().recentSearches(10).map { it.query })
     }
 }

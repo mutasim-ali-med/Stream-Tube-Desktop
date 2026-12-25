@@ -36,7 +36,7 @@ class AppContainer(val context: Context) {
     val player by lazy { PlayerManager(context, scope, youtube, library, settings, sponsorBlock, watchReporter) }
     val downloads = DownloadRepository(context, db, settings)
     val engagement = com.streamtube.app.data.Engagement(this)
-    val accountSync = com.streamtube.app.data.account.AccountSync(account, library)
+    val accountSync = com.streamtube.app.data.account.AccountSync(account, library, feed)
     val updater = com.streamtube.app.data.update.AppUpdater(context, scope, settings)
 
     init {

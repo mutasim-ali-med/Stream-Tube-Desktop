@@ -447,8 +447,24 @@ class AccountRepository(private val store: SecureStore) {
             return out.values.toList()
         }
         val web = webAuth() ?: return emptyList()
-        val r = InnerTube.call("browse", InnerTube.Client.WEB, web) { put("browseId", "FEchannels") }
-        return Items.collect(r).items.filterIsInstance<ChannelItem>()
+        val out = LinkedHashMap<String, ChannelItem>()
+        var cont: String? = null
+        for (pageIdx in 0 until 8) {
+            val token = cont
+            val r = InnerTube.call("browse", InnerTube.Client.WEB, web) {
+                if (token != null) put("continuation", token) else put("browseId", "FEchannels")
+            }
+            if (pageIdx == 0 && J.bool(J.at(r, "/responseContext/mainAppWebResponseContext/loggedOut")) == true) {
+                throw IOException("YouTube refused the Google session. Sign in again.")
+            }
+            val page = Items.collect(r)
+            for (item in page.items) {
+                if (item is ChannelItem) out.putIfAbsent(item.id.ifBlank { item.url }, item)
+            }
+            cont = page.continuation?.takeIf { it != token }
+            if (cont == null) break
+        }
+        return out.values.toList()
     }
 
     /** The account's YouTube watch history, most recent first. */

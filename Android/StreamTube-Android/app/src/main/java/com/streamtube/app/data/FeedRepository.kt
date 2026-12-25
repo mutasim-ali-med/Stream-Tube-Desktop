@@ -22,7 +22,7 @@ class FeedRepository(
 ) {
     val feed: Flow<List<VideoItem>> = combine(db.feed().feed(), db.subscriptions().all()) { feed, subs ->
         val avatars = subs.associate { it.channelUrl to it.avatar }
-        feed.map { it.toVideo(avatars[it.channelUrl]) }
+        feed.filter { it.channelUrl in avatars }.map { it.toVideo(avatars[it.channelUrl]) }
     }
 
     /** When the feed was last refreshed in this process, so tabs don't refetch on every visit. */

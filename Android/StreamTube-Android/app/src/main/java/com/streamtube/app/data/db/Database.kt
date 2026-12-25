@@ -156,6 +156,14 @@ interface HistoryDao {
 
     @Upsert suspend fun upsert(e: HistoryEntry)
 
+    @Upsert suspend fun upsertAll(e: List<HistoryEntry>)
+
+    @Transaction
+    suspend fun replaceAll(e: List<HistoryEntry>) {
+        clear()
+        upsertAll(e)
+    }
+
     @Query("UPDATE history SET positionMs = :pos WHERE videoId = :id")
     suspend fun setPosition(id: String, pos: Long)
 
@@ -181,6 +189,16 @@ interface SubscriptionDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertAll(s: List<Subscription>): List<Long>
     @Upsert suspend fun upsert(s: Subscription)
+    @Upsert suspend fun upsertAll(s: List<Subscription>)
+
+    @Query("DELETE FROM subscriptions")
+    suspend fun clear()
+
+    @Transaction
+    suspend fun replaceAll(s: List<Subscription>) {
+        clear()
+        upsertAll(s)
+    }
 
     @Query("UPDATE subscriptions SET avatar = :avatar WHERE channelUrl = :url AND (avatar IS NULL OR avatar != :avatar)")
     suspend fun setAvatar(url: String, avatar: String)
@@ -279,6 +297,14 @@ interface MiscDao {
     suspend fun recentSearches(n: Int): List<SearchQuery>
 
     @Upsert suspend fun addSearch(q: SearchQuery)
+
+    @Upsert suspend fun addSearches(q: List<SearchQuery>)
+
+    @Transaction
+    suspend fun replaceSearches(q: List<SearchQuery>) {
+        clearSearches()
+        addSearches(q)
+    }
 
     @Query("DELETE FROM search_history WHERE `query` = :q")
     suspend fun deleteSearch(q: String)

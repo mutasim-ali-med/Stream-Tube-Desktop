@@ -204,6 +204,7 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                         CodeSignIn(dc, onCancel = { code = null }, onApproved = { a ->
                             code = null
                             actions.toast("Signed in as ${a.name}")
+                            scope.launch { c.accountSync.sync(replace = true) }
                         }, onRestart = { code = null; startCode() })
                     }
                     1 -> SignedIn(
@@ -259,7 +260,7 @@ fun AccountScreen(onWebSignIn: () -> Unit) {
                                             switchingChannel = false
                                             showChannelPicker = false
                                             actions.toast("Switched to ${info.name}")
-                                            scope.launch { c.accountSync.sync() }
+                                            scope.launch { c.accountSync.sync(replace = true) }
                                         }.onFailure { e ->
                                             switchingChannel = false
                                             actions.toast(describe(e))

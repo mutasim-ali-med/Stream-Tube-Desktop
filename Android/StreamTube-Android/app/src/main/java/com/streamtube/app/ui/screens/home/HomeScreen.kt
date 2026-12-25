@@ -149,6 +149,12 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
                     if (pager?.state?.value?.loaded == true) pager.load(refresh = true)
                 }
         }
+        viewModelScope.launch {
+            c.accountSync.results.collect {
+                val pager = pagers[HomeTab.ForYou]
+                if (pager?.state?.value?.loaded == true) pager.load(refresh = true)
+            }
+        }
     }
 
     /**
