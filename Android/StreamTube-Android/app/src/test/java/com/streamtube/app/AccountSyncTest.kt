@@ -18,6 +18,7 @@ import com.streamtube.app.data.innertube.InnerTube
 import com.streamtube.app.data.innertube.Items
 import com.streamtube.app.data.model.ChannelItem
 import com.streamtube.app.data.model.VideoItem
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -692,8 +693,8 @@ class AccountSyncTest {
         assertEquals(777L, backfilled.durationSec)
 
         val (r1, r2) = kotlinx.coroutines.coroutineScope {
-            val a = kotlinx.coroutines.async { repo.refresh() }
-            val b = kotlinx.coroutines.async { repo.refresh() }
+            val a = async { repo.refresh() }
+            val b = async { repo.refresh() }
             a.await() to b.await()
         }
         assertEquals(0, r1)
