@@ -80,7 +80,10 @@ import com.streamtube.app.AppContainer
 import com.streamtube.app.data.ResolvedLink
 import com.streamtube.app.data.model.VideoItem
 import com.streamtube.app.player.PlayerEvent
+import com.streamtube.app.ui.components.ComposerOverlayHost
+import com.streamtube.app.ui.components.ComposerOverlayLayer
 import com.streamtube.app.ui.components.DownloadDialog
+import com.streamtube.app.ui.components.LocalComposerOverlay
 import com.streamtube.app.ui.components.SaveToPlaylistSheet
 import com.streamtube.app.ui.components.VideoMenuSheet
 import com.streamtube.app.ui.focusRing
@@ -130,6 +133,7 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
         val nav = rememberNavController()
         val screenWidth = LocalConfiguration.current.screenWidthDp
         val sheet = remember { PlayerSheetState(screenWidth) }
+        val composerOverlay = remember { ComposerOverlayHost() }
         val snackbar = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
         var menuFor by remember { mutableStateOf<MenuTarget?>(null) }
@@ -251,7 +255,7 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
             }
         }
 
-        CompositionLocalProvider(LocalContainer provides container, LocalSettings provides settings, LocalActions provides actions, LocalTabReselect provides reselect) {
+        CompositionLocalProvider(LocalContainer provides container, LocalSettings provides settings, LocalActions provides actions, LocalTabReselect provides reselect, LocalComposerOverlay provides composerOverlay) {
             if (hooks.isInPictureInPicture && hasPlayer) {
                 Box(Modifier.fillMaxSize().background(Color.Black)) {
                     VideoSurface(manager.player, Modifier.fillMaxSize(), captionScale = settings.captionScale * 0.8f, captionBackground = settings.captionBackground)
@@ -378,6 +382,8 @@ fun StreamTubeRoot(container: AppContainer, hooks: ActivityHooks, links: Flow<St
                         onPipRectChanged = { rect -> hooks.setPipSourceRect(rect) },
                     )
                 }
+
+                ComposerOverlayLayer(composerOverlay)
 
                 SnackbarHost(
                     snackbar,

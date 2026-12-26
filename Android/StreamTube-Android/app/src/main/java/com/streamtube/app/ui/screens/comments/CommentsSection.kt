@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -86,8 +85,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.streamtube.app.data.innertube.WebComment
@@ -96,7 +99,11 @@ import com.streamtube.app.player.Progress
 import com.streamtube.app.ui.LocalActions
 import com.streamtube.app.ui.LocalContainer
 import com.streamtube.app.ui.components.Avatar
+import com.streamtube.app.ui.components.ComposerOverlayEffect
+import com.streamtube.app.ui.components.ComposerOverlayHost
+import com.streamtube.app.ui.components.ComposerOverlayLayer
 import com.streamtube.app.ui.components.ErrorState
+import com.streamtube.app.ui.components.LocalComposerOverlay
 import com.streamtube.app.ui.components.OnNearEnd
 import com.streamtube.app.ui.components.VerifiedBadge
 import com.streamtube.app.ui.components.rememberRichText
@@ -134,21 +141,52 @@ fun CommentsSection(
     val actions = LocalActions.current
     val scope = rememberCoroutineScope()
     var draft by remember(ctrl) { mutableStateOf<Draft>(Draft.New) }
-    var text by rememberSaveable(ctrl.videoId) { mutableStateOf("") }
+    var field by rememberSaveable(ctrl.videoId, stateSaver = TextFieldValue.Saver) { mutableStateOf(TextFieldValue("")) }
+    var composing by remember(ctrl) { mutableStateOf(false) }
     var sending by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<WebComment?>(null) }
-    val focus = remember { FocusRequester() }
     val listState = rememberLazyListState()
+    val parentHost = LocalComposerOverlay.current
+    val fallbackHost = remember { ComposerOverlayHost() }
+    val activeHost = parentHost ?: fallbackHost
     LaunchedEffect(ctrl) { ctrl.load() }
     listState.OnNearEnd { if (state.sort != CommentSort.Timed) ctrl.loadMore() }
 
     val openSignIn = onSignIn ?: { actions.openAccount() }
+    val canCompose = !state.disabled && state.signedIn && (state.canComment || draft !is Draft.New)
     fun startReply(c: WebComment) {
         if (!state.signedIn) { openSignIn(); return }
         if (c.replyParams == null) { actions.toast("YouTube doesn't allow replies to this comment"); return }
-        draft = Draft.Reply(c); text = if (c.author.startsWith("@")) c.author + " " else ""
+        val prefix = if (c.author.startsWith("@")) c.author + " " else ""
+        draft = Draft.Reply(c)
+        field = TextFieldValue(prefix, TextRange(prefix.length))
+        composing = true
     }
-    fun startEdit(c: WebComment) { draft = Draft.Edit(c); text = c.text }
+    fun startEdit(c: WebComment) {
+        draft = Draft.Edit(c)
+        field = TextFieldValue(c.text, TextRange(c.text.length))
+        composing = true
+    }
+    fun sendComment() {
+        val body = field.text.trim()
+        if (body.isEmpty() || sending) return
+        sending = true
+        scope.launch {
+            try {
+                when (val d = draft) {
+                    Draft.New -> { ctrl.post(body); listState.animateScrollToItem(0); actions.toast("Comment added") }
+                    is Draft.Reply -> { ctrl.reply(d.to, body); actions.toast("Reply added") }
+                    is Draft.Edit -> { ctrl.edit(d.comment, body); actions.toast("Comment edited") }
+                }
+                field = TextFieldValue("")
+                draft = Draft.New
+                composing = false
+            } catch (e: Exception) {
+                actions.toast(describe(e))
+            }
+            sending = false
+        }
+    }
     val row = CommentRowActions(
         onLike = { c -> if (!state.signedIn) openSignIn() else ctrl.toggleLike(c) { actions.toast(it) } },
         onReply = ::startReply,
@@ -160,66 +198,74 @@ fun CommentsSection(
         creatorAvatar = creatorAvatar,
     )
 
-    Column(modifier.fillMaxSize()) {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(CommentSort.entries.filter { it != CommentSort.Timed || progress != null }) { s ->
-                SortChip(s.label, state.sort == s) { ctrl.setSort(s) }
-            }
-        }
-        Box(Modifier.weight(1f)) {
-            when {
-                state.disabled -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("Comments are turned off.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                state.loading && state.items.isEmpty() -> Column { repeat(6) { CommentSkeleton() } }
-                state.error != null && state.items.isEmpty() -> ErrorState(state.error!!, onRetry = { ctrl.load(refresh = true) })
-                state.sort == CommentSort.Timed && progress != null -> TimedList(state, progress, row, listState)
-                state.items.isEmpty() && state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("No comments yet. Start the conversation.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                else -> LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp)) {
-                    items(state.items, key = { it.id }) { c ->
-                        Column(Modifier.animateItem()) {
-                            CommentRow(c, row)
-                            val rs = replies[c.id]
-                            if (c.repliesToken != null || rs != null) RepliesBlock(c, rs, ctrl, row)
-                        }
-                    }
-                    if (state.loadingMore) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) } }
-                    if (state.moreError != null) item { ErrorState(state.moreError!!, onRetry = { ctrl.retryMore() }) }
-                }
-            }
-        }
-        if (!state.disabled) Composer(
-            draft = draft, text = text, onText = { text = it }, sending = sending,
-            signedIn = state.signedIn, canComment = state.canComment || draft !is Draft.New, focus = focus,
-            onCancel = { draft = Draft.New; text = "" },
-            onSignIn = openSignIn,
-            onSend = {
-                val body = text.trim()
-                if (body.isEmpty() || sending) return@Composer
-                sending = true
-                scope.launch {
-                    try {
-                        when (val d = draft) {
-                            Draft.New -> { ctrl.post(body); listState.animateScrollToItem(0); actions.toast("Comment added") }
-                            is Draft.Reply -> { ctrl.reply(d.to, body); actions.toast("Reply added") }
-                            is Draft.Edit -> { ctrl.edit(d.comment, body); actions.toast("Comment edited") }
-                        }
-                        text = ""; draft = Draft.New
-                    } catch (e: Exception) {
-                        actions.toast(describe(e))
-                    }
-                    sending = false
-                }
+    ComposerOverlayEffect(
+        host = activeHost,
+        active = canCompose && composing,
+        onDismiss = { composing = false },
+    ) { availableHeight ->
+        ActiveCommentComposer(
+            draft = draft,
+            field = field,
+            onField = { if (it.text.length <= 10_000) field = it },
+            sending = sending,
+            availableHeight = availableHeight,
+            onCancel = {
+                draft = Draft.New
+                field = TextFieldValue("")
+                composing = false
             },
+            onSend = ::sendComment,
         )
     }
 
-    LaunchedEffect(draft) { if (draft !is Draft.New) runCatching { focus.requestFocus() } }
+    Box(modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize()) {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(CommentSort.entries.filter { it != CommentSort.Timed || progress != null }) { s ->
+                    SortChip(s.label, state.sort == s) { ctrl.setSort(s) }
+                }
+            }
+            Box(Modifier.weight(1f)) {
+                when {
+                    state.disabled -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("Comments are turned off.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    state.loading && state.items.isEmpty() -> Column { repeat(6) { CommentSkeleton() } }
+                    state.error != null && state.items.isEmpty() -> ErrorState(state.error!!, onRetry = { ctrl.load(refresh = true) })
+                    state.sort == CommentSort.Timed && progress != null -> TimedList(state, progress, row, listState)
+                    state.items.isEmpty() && state.loaded -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text("No comments yet. Start the conversation.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    else -> LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 16.dp)) {
+                        items(state.items, key = { it.id }) { c ->
+                            Column(Modifier.animateItem()) {
+                                CommentRow(c, row)
+                                val rs = replies[c.id]
+                                if (c.repliesToken != null || rs != null) RepliesBlock(c, rs, ctrl, row)
+                            }
+                        }
+                        if (state.loadingMore) item { Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator(Modifier.size(28.dp)) } }
+                        if (state.moreError != null) item { ErrorState(state.moreError!!, onRetry = { ctrl.retryMore() }) }
+                    }
+                }
+            }
+            if (!state.disabled) ComposerBar(
+                draft = draft,
+                text = field.text,
+                sending = sending,
+                signedIn = state.signedIn,
+                canComment = state.canComment || draft !is Draft.New,
+                onOpen = { composing = true },
+                onCancel = { draft = Draft.New; field = TextFieldValue(""); composing = false },
+                onSignIn = openSignIn,
+                onSend = ::sendComment,
+            )
+        }
+        if (parentHost == null) ComposerOverlayLayer(fallbackHost)
+    }
 
     deleting?.let { c ->
         AlertDialog(
@@ -419,27 +465,15 @@ private fun ReactButton(icon: androidx.compose.ui.graphics.vector.ImageVector, l
 }
 
 @Composable
-private fun Composer(
-    draft: Draft, text: String, onText: (String) -> Unit, sending: Boolean, signedIn: Boolean, canComment: Boolean,
-    focus: FocusRequester, onCancel: () -> Unit, onSignIn: () -> Unit, onSend: () -> Unit,
+private fun ComposerBar(
+    draft: Draft, text: String, sending: Boolean, signedIn: Boolean, canComment: Boolean,
+    onOpen: () -> Unit, onCancel: () -> Unit, onSignIn: () -> Unit, onSend: () -> Unit,
 ) {
     val c = LocalContainer.current
     val me by c.account.account.collectAsState(null)
-    val keyboard = LocalSoftwareKeyboardController.current
-    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding().imePadding()) {
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).navigationBarsPadding()) {
         AnimatedVisibility(draft !is Draft.New, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
-            Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    when (draft) {
-                        is Draft.Reply -> "Replying to ${draft.to.author}"
-                        is Draft.Edit -> "Editing your comment"
-                        Draft.New -> ""
-                    },
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) { Icon(Icons.Outlined.Close, "Cancel", Modifier.size(18.dp)) }
-            }
+            DraftBanner(draft, onCancel)
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Avatar(me?.avatar, 28.dp)
@@ -452,23 +486,102 @@ private fun Composer(
                 )
             } else {
                 Box(
-                    Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(StreamTubeTheme.extra.chip).padding(horizontal = 14.dp, vertical = 10.dp),
+                    Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(StreamTubeTheme.extra.chip)
+                        .testTag("comment_composer_trigger")
+                        .clickable(onClick = onOpen)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
                 ) {
-                    if (text.isEmpty()) Text(if (draft is Draft.Reply) "Add a reply…" else "Add a comment…", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-                    BasicTextField(
-                        text, { if (it.length <= 10_000) onText(it) },
-                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary), maxLines = 6,
-                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    Text(
+                        text.ifEmpty { if (draft is Draft.Reply) "Add a reply…" else "Add a comment…" },
+                        color = if (text.isEmpty()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 Spacer(Modifier.width(4.dp))
-                IconButton(onClick = { keyboard?.hide(); onSend() }, enabled = text.isNotBlank() && !sending) {
+                IconButton(onClick = onSend, enabled = text.isNotBlank() && !sending) {
                     if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     else Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = if (text.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ActiveCommentComposer(
+    draft: Draft,
+    field: TextFieldValue,
+    onField: (TextFieldValue) -> Unit,
+    sending: Boolean,
+    availableHeight: Dp,
+    onCancel: () -> Unit,
+    onSend: () -> Unit,
+) {
+    val c = LocalContainer.current
+    val me by c.account.account.collectAsState(null)
+    val focus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    LaunchedEffect(Unit) {
+        runCatching { focus.requestFocus() }
+        keyboard?.show()
+    }
+    Column(Modifier.fillMaxWidth()) {
+        if (draft !is Draft.New) {
+            DraftBanner(draft, onCancel = { keyboard?.hide(); onCancel() })
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(me?.avatar, 28.dp)
+            Spacer(Modifier.width(10.dp))
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(StreamTubeTheme.extra.chip).padding(horizontal = 14.dp, vertical = 10.dp),
+            ) {
+                if (field.text.isEmpty()) {
+                    Text(
+                        if (draft is Draft.Reply) "Add a reply…" else "Add a comment…",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+                BasicTextField(
+                    value = field,
+                    onValueChange = onField,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = MaterialTheme.colorScheme.onSurface),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    maxLines = if (availableHeight < 180.dp) 3 else 6,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus).testTag("comment_composer_input"),
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            IconButton(
+                onClick = { keyboard?.hide(); onSend() },
+                enabled = field.text.isNotBlank() && !sending,
+                modifier = Modifier.testTag("comment_composer_send"),
+            ) {
+                if (sending) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(Icons.AutoMirrored.Filled.Send, "Send", tint = if (field.text.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DraftBanner(draft: Draft, onCancel: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            when (draft) {
+                is Draft.Reply -> "Replying to ${draft.to.author}"
+                is Draft.Edit -> "Editing your comment"
+                Draft.New -> ""
+            },
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f),
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+        IconButton(onClick = onCancel, modifier = Modifier.size(32.dp)) { Icon(Icons.Outlined.Close, "Cancel", Modifier.size(18.dp)) }
     }
 }
 

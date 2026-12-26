@@ -15,7 +15,6 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -458,7 +457,7 @@ private fun androidx.compose.foundation.layout.BoxScope.ShortsSheet(target: Vide
         enter = androidx.compose.animation.slideInVertically { it }, exit = androidx.compose.animation.slideOutVertically { it },
     ) {
         Box(
-            Modifier.fillMaxWidth().fillMaxHeight(0.72f).then(Modifier.imePadding())
+            Modifier.fillMaxWidth().fillMaxHeight(0.72f)
                 .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
                 // Hit-testing stops here, so swipes on the panel can't page the Shorts behind it.
                 .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }

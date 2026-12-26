@@ -70,6 +70,11 @@ class CommentsController(private val scope: CoroutineScope, private val c: AppCo
         timedJob?.cancel()
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun seedForTest(ui: CommentsUi) {
+        _state.value = ui
+    }
+
     fun load(refresh: Boolean = false) {
         val s = _state.value
         if (!refresh && (s.loaded || s.loading)) return
