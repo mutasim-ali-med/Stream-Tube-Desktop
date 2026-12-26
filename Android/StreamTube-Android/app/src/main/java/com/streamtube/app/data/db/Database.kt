@@ -276,6 +276,13 @@ interface PlaylistDao {
         touch(pid)
     }
 
+    @Transaction
+    suspend fun replaceVideos(pid: Long, videos: List<PlaylistVideo>) {
+        clearVideos(pid)
+        if (videos.isNotEmpty()) upsertVideos(videos)
+        touch(pid)
+    }
+
     @Query("SELECT * FROM saved_playlists ORDER BY savedAt DESC")
     fun saved(): Flow<List<SavedPlaylist>>
 

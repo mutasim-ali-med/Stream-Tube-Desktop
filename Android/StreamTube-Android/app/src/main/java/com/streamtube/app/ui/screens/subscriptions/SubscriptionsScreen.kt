@@ -111,7 +111,10 @@ class SubscriptionsViewModel(private val c: AppContainer) : ViewModel() {
     fun refreshIfStale(subs: List<Subscription>) {
         if (refreshedOnce || subs.isEmpty()) return
         refreshedOnce = true
-        if (System.currentTimeMillis() - c.feed.lastRefresh > 30 * 60_000L) refresh()
+        viewModelScope.launch {
+            val stale = System.currentTimeMillis() - c.feed.lastRefresh > 30 * 60_000L
+            if (stale || c.feed.hasMissingDurations()) refresh()
+        }
     }
 
     fun refresh() {

@@ -66,7 +66,7 @@ object Http {
             .dns(SettingsDns)
             .proxySelector(SettingsProxySelector)
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(45, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .apply { cacheDir?.let { cache(Cache(File(it, "http"), 32L * 1024 * 1024)) } }
             .build()

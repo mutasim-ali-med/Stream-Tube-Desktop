@@ -137,6 +137,62 @@ class LibraryRepository(private val db: AppDatabase, private val settings: Setti
     suspend fun removeFromPlaylist(pid: Long, videoId: String) = db.playlists().removeVideo(pid, videoId)
     suspend fun reorderPlaylist(pid: Long, ids: List<String>) = db.playlists().reorder(pid, ids)
 
+    /**
+     * Merges a synced YouTube playlist (most recent first) into local playlist [pid],
+     * placing remote items in YouTube order followed by any local-only entries.
+     */
+    suspend fun importPlaylist(pid: Long, videos: List<VideoItem>): Int {
+        if (videos.isEmpty()) return 0
+        val existing = db.playlists().videosList(pid)
+        val existingById = existing.associateBy { it.videoId }
+        val remoteDistinct = videos.filter { it.id.isNotBlank() }.distinctBy { it.id }
+        val remoteIds = remoteDistinct.map { it.id }.toHashSet()
+        val now = System.currentTimeMillis()
+        val merged = ArrayList<com.streamtube.app.data.db.PlaylistVideo>(remoteDistinct.size + existing.size)
+        remoteDistinct.forEachIndexed { idx, v ->
+            val old = existingById[v.id]
+            merged += com.streamtube.app.data.db.PlaylistVideo(
+                playlistId = pid,
+                videoId = v.id,
+                position = idx,
+                addedAt = old?.addedAt ?: now,
+                title = v.title,
+                channelName = v.channelName,
+                channelUrl = v.channelUrl,
+                thumbnail = v.thumbnail,
+                durationSec = v.durationSec.takeIf { it > 0L } ?: old?.durationSec ?: 0L,
+            )
+        }
+        var pos = merged.size
+        for (old in existing) {
+            if (old.videoId !in remoteIds) {
+                merged += old.copy(position = pos++)
+            }
+        }
+        db.playlists().replaceVideos(pid, merged)
+        return remoteDistinct.count { it.id !in existingById }
+    }
+
+    /** Replaces local playlist [pid] with [videos] (most recent first). */
+    suspend fun replacePlaylist(pid: Long, videos: List<VideoItem>): Int {
+        val now = System.currentTimeMillis()
+        val entries = videos.filter { it.id.isNotBlank() }.distinctBy { it.id }.mapIndexed { idx, v ->
+            com.streamtube.app.data.db.PlaylistVideo(
+                playlistId = pid,
+                videoId = v.id,
+                position = idx,
+                addedAt = now - idx * 1_000L,
+                title = v.title,
+                channelName = v.channelName,
+                channelUrl = v.channelUrl,
+                thumbnail = v.thumbnail,
+                durationSec = v.durationSec,
+            )
+        }
+        db.playlists().replaceVideos(pid, entries)
+        return entries.size
+    }
+
     suspend fun toggleWatchLater(v: VideoItem): Boolean {
         val has = AppDatabase.WATCH_LATER in playlistsContaining(v.id)
         if (has) removeFromPlaylist(AppDatabase.WATCH_LATER, v.id) else addToPlaylist(AppDatabase.WATCH_LATER, v)

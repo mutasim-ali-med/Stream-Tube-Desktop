@@ -9,6 +9,7 @@ import com.streamtube.app.data.account.AccountInfo
 import com.streamtube.app.data.account.AccountRepository
 import com.streamtube.app.data.account.AccountSync
 import com.streamtube.app.data.account.MemorySecureStore
+import com.streamtube.app.data.account.SyncResult
 import com.streamtube.app.data.db.AppDatabase
 import com.streamtube.app.data.db.FeedVideo
 import com.streamtube.app.data.db.SearchQuery
@@ -584,5 +585,131 @@ class AccountSyncTest {
         val byId = feed.first().filterIsInstance<VideoItem>().associateBy { it.id }
         assertEquals(420L, byId["dup1"]?.durationSec)
         assertEquals(0L, byId["only0"]?.durationSec)
+    }
+
+    @Test fun itemsCollectKeepsFirstContinuationItemViewModelAndParsesPlaylistLockups() {
+        val json = InnerTube.parse(
+            """
+            {
+              "contents": [
+                {
+                  "lockupViewModel": {
+                    "contentId": "plVid123456",
+                    "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                    "contentImage": {
+                      "thumbnailViewModel": {
+                        "overlays": [
+                          { "thumbnailBottomOverlayViewModel": { "badges": [ { "thumbnailBadgeViewModel": { "text": "3:55" } } ] } }
+                        ]
+                      }
+                    },
+                    "metadata": {
+                      "lockupMetadataViewModel": {
+                        "title": { "content": "Playlist video" }
+                      }
+                    }
+                  }
+                },
+                {
+                  "continuationItemViewModel": {
+                    "continuationCommand": {
+                      "innertubeCommand": {
+                        "continuationCommand": { "token": "firstMainToken" }
+                      }
+                    }
+                  }
+                },
+                {
+                  "continuationItemViewModel": {
+                    "continuationCommand": {
+                      "innertubeCommand": {
+                        "continuationCommand": { "token": "secondFooterToken" }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+            """.trimIndent()
+        )
+        val page = Items.collect(json)
+        val v = page.items.filterIsInstance<VideoItem>().single()
+        assertEquals("plVid123456", v.id)
+        assertEquals(235L, v.durationSec)
+        assertEquals("firstMainToken", page.continuation)
+    }
+
+    @Test fun importAndReplacePlaylistSyncWatchLaterAndLikedWithoutCrossAccountLeaks() = runBlocking {
+        lib.addToPlaylist(AppDatabase.WATCH_LATER, v("localOnly11").copy(durationSec = 111L))
+        lib.addToPlaylist(AppDatabase.WATCH_LATER, v("sharedVid11").copy(durationSec = 222L))
+
+        val added = lib.importPlaylist(
+            AppDatabase.WATCH_LATER,
+            listOf(
+                v("remoteNew11").copy(durationSec = 333L),
+                v("sharedVid11").copy(durationSec = 0L),
+            ),
+        )
+        assertEquals(1, added)
+        val merged = db.playlists().videosList(AppDatabase.WATCH_LATER)
+        assertEquals(listOf("remoteNew11", "sharedVid11", "localOnly11"), merged.map { it.videoId })
+        assertEquals(333L, merged[0].durationSec)
+        assertEquals(222L, merged[1].durationSec)
+        assertEquals(111L, merged[2].durationSec)
+
+        lib.addToPlaylist(AppDatabase.LIKED, v("accountALiked"))
+        val replaced = lib.replacePlaylist(AppDatabase.LIKED, listOf(v("accountBLiked").copy(durationSec = 444L)))
+        assertEquals(1, replaced)
+        assertEquals(listOf("accountBLiked"), db.playlists().videosList(AppDatabase.LIKED).map { it.videoId })
+        assertEquals(444L, db.playlists().videosList(AppDatabase.LIKED).single().durationSec)
+    }
+
+    @Test fun feedRepositorySkipsZeroDurationAccountFeedAndBackfillsHistoryDuration() = runBlocking {
+        val ch = ChannelItem("https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa", "UCaaaaaaaaaaaaaaaaaaaaaa", "Ch A", null)
+        lib.subscribe(ch)
+        db.feed().upsert(
+            listOf(FeedVideo("histDur1234", ch.url, ch.name, "From Feed", "", 0L, 10L, System.currentTimeMillis() - 1_000L, false))
+        )
+        lib.recordWatch(v("histDur1234").copy(durationSec = 777L))
+
+        val calls = java.util.concurrent.atomic.AtomicInteger(0)
+        val repo = FeedRepository(
+            db = db,
+            yt = YouTubeRepository(),
+            channelVideos = { _ ->
+                calls.incrementAndGet()
+                kotlinx.coroutines.delay(50)
+                listOf(
+                    VideoItem(
+                        id = "webDur12345", title = "With Duration", channelName = ch.name,
+                        channelUrl = ch.url, durationSec = 512L, viewCount = 99L,
+                        uploadedAt = System.currentTimeMillis(),
+                    )
+                )
+            },
+        )
+        val backfilled = repo.feed.first().first { it.id == "histDur1234" }
+        assertEquals(777L, backfilled.durationSec)
+
+        val (r1, r2) = kotlinx.coroutines.coroutineScope {
+            val a = kotlinx.coroutines.async { repo.refresh() }
+            val b = kotlinx.coroutines.async { repo.refresh() }
+            a.await() to b.await()
+        }
+        assertEquals(0, r1)
+        assertEquals(0, r2)
+        assertEquals(1, calls.get())
+        assertEquals(512L, db.feed().latest(10).first { it.videoId == "webDur12345" }.durationSec)
+    }
+
+    @Test fun syncResultSummaryIncludesWatchLaterAndLikedWhenPresent() {
+        assertEquals(
+            "Synced 2 subscriptions, 1 new watched video, 0 new searches",
+            SyncResult(2, 1, 0, emptyList()).summary(),
+        )
+        assertEquals(
+            "Synced 2 subscriptions, 1 new watched video, 5 watch later, 12 liked, 3 new searches",
+            SyncResult(2, 1, 3, emptyList(), watchLater = 5, liked = 12).summary(),
+        )
     }
 }

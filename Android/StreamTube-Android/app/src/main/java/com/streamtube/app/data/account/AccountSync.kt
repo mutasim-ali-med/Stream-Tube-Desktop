@@ -2,6 +2,7 @@ package com.streamtube.app.data.account
 
 import com.streamtube.app.data.FeedRepository
 import com.streamtube.app.data.LibraryRepository
+import com.streamtube.app.data.db.AppDatabase
 import com.streamtube.app.data.prefs.K
 import com.streamtube.app.data.prefs.SettingsRepository
 import kotlinx.coroutines.CancellationException
@@ -20,11 +21,15 @@ class SyncResult(
     val history: Int,
     val searches: Int,
     val errors: List<String>,
+    val watchLater: Int = 0,
+    val liked: Int = 0,
 ) {
     fun summary(): String {
         val parts = buildList {
             add("$subscriptions subscription${if (subscriptions == 1) "" else "s"}")
             add("$history new watched video${if (history == 1) "" else "s"}")
+            if (watchLater > 0) add("$watchLater watch later")
+            if (liked > 0) add("$liked liked")
             add("$searches new search${if (searches == 1) "" else "es"}")
         }
         val head = "Synced " + parts.joinToString(", ")
@@ -90,18 +95,31 @@ class AccountSync(
                     lastInMemoryHash = lastChannelHash,
                     persistedHash = settings?.current?.syncedChannelKey,
                 )
-                val (subsRes, historyRes, searchesRes) = coroutineScope {
+                val (subsRes, historyRes, searchesRes, watchLaterRes, likedRes) = coroutineScope {
                     val s = async { runCatchingNonCancel { account.subscribedChannels() } }
                     val h = async { runCatchingNonCancel { account.watchHistory() } }
                     val q = async { runCatchingNonCancel { account.searchHistory() } }
-                    Triple(s.await(), h.await(), q.await())
+                    val wl = async { runCatchingNonCancel { account.watchLater() } }
+                    val ll = async { runCatchingNonCancel { account.likedVideos() } }
+                    arrayOf(s.await(), h.await(), q.await(), wl.await(), ll.await())
                 }
                 // Discard stale results if the user switched channels mid-fetch.
                 if (currentChannelKey() != key) return@withLock null
 
+                @Suppress("UNCHECKED_CAST")
+                val subsTyped = subsRes as Result<List<com.streamtube.app.data.model.ChannelItem>>
+                @Suppress("UNCHECKED_CAST")
+                val historyTyped = historyRes as Result<List<com.streamtube.app.data.model.VideoItem>>
+                @Suppress("UNCHECKED_CAST")
+                val searchesTyped = searchesRes as Result<List<String>>
+                @Suppress("UNCHECKED_CAST")
+                val watchLaterTyped = watchLaterRes as Result<List<com.streamtube.app.data.model.VideoItem>>
+                @Suppress("UNCHECKED_CAST")
+                val likedTyped = likedRes as Result<List<com.streamtube.app.data.model.VideoItem>>
+
                 val errors = ArrayList<String>()
                 var subsOk = false
-                val subs = subsRes.map { channels ->
+                val subs = subsTyped.map { channels ->
                     if (shouldReplace) {
                         library.replaceSubscriptions(channels)
                         feed?.lastRefresh = 0L
@@ -113,13 +131,23 @@ class AccountSync(
                 }.onFailure { errors += "Subscriptions: ${it.message ?: "failed"}" }.getOrDefault(0)
 
                 var historyOk = false
-                val history = historyRes.map { videos ->
+                val history = historyTyped.map { videos ->
                     val count = if (shouldReplace) library.replaceHistory(videos) else library.importHistory(videos)
                     historyOk = true
                     count
                 }.onFailure { errors += "Watch history: ${it.message ?: "failed"}" }.getOrDefault(0)
 
-                val searches = searchesRes.map { queries ->
+                val watchLater = watchLaterTyped.map { videos ->
+                    if (shouldReplace) library.replacePlaylist(AppDatabase.WATCH_LATER, videos)
+                    else library.importPlaylist(AppDatabase.WATCH_LATER, videos)
+                }.onFailure { errors += "Watch later: ${it.message ?: "failed"}" }.getOrDefault(0)
+
+                val liked = likedTyped.map { videos ->
+                    if (shouldReplace) library.replacePlaylist(AppDatabase.LIKED, videos)
+                    else library.importPlaylist(AppDatabase.LIKED, videos)
+                }.onFailure { errors += "Liked videos: ${it.message ?: "failed"}" }.getOrDefault(0)
+
+                val searches = searchesTyped.map { queries ->
                     if (shouldReplace) library.replaceSearches(queries) else library.importSearches(queries)
                 }.onFailure { errors += "Search history: ${it.message ?: "failed"}" }.getOrDefault(0)
 
@@ -128,7 +156,7 @@ class AccountSync(
                     settings?.set(K.syncedChannelKey, keyHash)
                 }
                 lastSync = System.currentTimeMillis()
-                SyncResult(subs, history, searches, errors).also { if (report) _results.tryEmit(it) }
+                SyncResult(subs, history, searches, errors, watchLater = watchLater, liked = liked).also { if (report) _results.tryEmit(it) }
             } finally {
                 _running.value = false
             }

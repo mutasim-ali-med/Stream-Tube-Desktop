@@ -144,6 +144,14 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     )
 
     private var recentFollowJob: Job? = null
+    private var explicitFeedRefresh = false
+
+    fun refreshTab(tab: HomeTab) {
+        if (tab == HomeTab.ForYou && c.settings.current.homeFeed == "subscriptions") {
+            explicitFeedRefresh = true
+        }
+        pager(tab).load(refresh = true)
+    }
 
     private fun refreshPersonalTabs() {
         val forYouPager = pagers[HomeTab.ForYou]
@@ -173,6 +181,21 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
         viewModelScope.launch {
             c.accountSync.results.collect { refreshPersonalTabs() }
         }
+        viewModelScope.launch {
+            c.feed.feed
+                .map { list -> list.take(20).map { it.id to it.durationSec } }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (c.settings.current.homeFeed != "subscriptions") return@collect
+                    val p = pagers[HomeTab.ForYou] ?: return@collect
+                    val st = p.state.value
+                    if (st.loaded && !st.loading && !st.refreshing) {
+                        explicitFeedRefresh = false
+                        p.load(refresh = true)
+                    }
+                }
+        }
     }
 
     /**
@@ -197,14 +220,20 @@ class HomeViewModel(private val c: AppContainer) : ViewModel() {
     private suspend fun forYou(): List<ContentItem> {
         val s = c.settings.current
         if (s.homeFeed == "subscriptions") {
-            val avatars = c.db.subscriptions().list().associate { it.channelUrl to it.avatar }
-            if (avatars.isNotEmpty()) {
-                val isRefreshing = pagers[HomeTab.ForYou]?.state?.value?.refreshing == true
-                runCatching { if (isRefreshing) c.feed.refresh() else c.feed.refreshIfNeeded() }
-            }
-            val feed = c.db.feed().latest(200).filter { it.channelUrl in avatars }
-            if (feed.isNotEmpty()) {
-                return feed.map { it.toVideo(avatars[it.channelUrl]) }
+            val doExplicit = explicitFeedRefresh
+            explicitFeedRefresh = false
+            val current = c.feed.currentFeed(200)
+            if (doExplicit) {
+                runCatching { c.feed.refresh() }
+                val updated = c.feed.currentFeed(200)
+                if (updated.isNotEmpty()) return updated
+            } else if (current.isNotEmpty()) {
+                viewModelScope.launch { runCatching { c.feed.refreshIfNeeded() } }
+                return current
+            } else if (c.db.subscriptions().list().isNotEmpty()) {
+                runCatching { c.feed.refreshIfNeeded() }
+                val loaded = c.feed.currentFeed(200)
+                if (loaded.isNotEmpty()) return loaded
             }
         }
         // What the user watched and searched for leads, mixed with the account's recommendations.
@@ -270,7 +299,7 @@ fun HomeScreen() {
     LaunchedEffect(playing.current?.id) { if (playing.current == null) vm.refreshIfWatchedSince() }
     com.streamtube.app.ui.OnTabReselect(com.streamtube.app.ui.HomeRoute) {
         val g = gridStates[tab]
-        if (g == null || (g.firstVisibleItemIndex == 0 && g.firstVisibleItemScrollOffset == 0)) vm.pager(tab).load(refresh = true)
+        if (g == null || (g.firstVisibleItemIndex == 0 && g.firstVisibleItemScrollOffset == 0)) vm.refreshTab(tab)
         else if (g.firstVisibleItemIndex > 12) g.scrollToItem(0) else g.animateScrollToItem(0)
     }
 
@@ -296,7 +325,7 @@ fun HomeScreen() {
                 filter = filter,
                 progress = progress,
                 padding = padding,
-                onRefresh = { pager.load(refresh = true) },
+                onRefresh = { vm.refreshTab(t) },
                 onMore = { pager.loadMore() },
                 onRetryMore = { pager.retryMore() },
                 emptyTitle = if (t == HomeTab.Recent) stringResource(R.string.home_no_recent) else stringResource(R.string.home_empty),
