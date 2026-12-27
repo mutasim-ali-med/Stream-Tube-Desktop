@@ -79,6 +79,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -122,6 +123,11 @@ class PlayerSheetState(screenWidthDp: Int) {
         fsPull = 0f
     }
 
+    internal fun cancelFloatDrag(minY: Float, maxY: Float) {
+        dismiss = 0f
+        if (!floatY.isNaN()) floatY = floatY.coerceIn(minY, maxY)
+    }
+
     suspend fun expand(velocity: Float = 0f) {
         clearTransientGestures()
         progress.animateTo(1f, velocity)
@@ -147,7 +153,7 @@ class SheetProgress(initial: Float) {
     private val mutex = androidx.compose.foundation.MutatorMutex()
 
     /** Stops any animation so the finger owns the sheet. */
-    suspend fun stop() = mutex.mutate { targetValue = value }
+    suspend fun stop() = mutex.mutate(androidx.compose.foundation.MutatePriority.UserInput) { targetValue = value }
 
     /** Moves by [delta] (in progress units) if no animation is running; returns what didn't fit. */
     fun dragBy(delta: Float): Float {
@@ -163,15 +169,25 @@ class SheetProgress(initial: Float) {
 
     suspend fun snapTo(v: Float) = mutex.mutate { value = v; targetValue = v }
 
+    internal fun finishInterruptedCollapse() {
+        mutex.tryMutate {
+            if (targetValue == 0f) value = 0f
+        }
+    }
+
     suspend fun animateTo(target: Float, velocity: Float = 0f) = mutex.mutate {
         targetValue = target
         androidx.compose.animation.core.animate(value, target, velocity, spring(dampingRatio = 0.88f, stiffness = 900f)) { v, _ -> value = v.coerceIn(0f, 1f) }
     }
 }
 
+// Only complete an interrupted expand. A collapse targets 0; a drag targets its current position.
+internal fun shouldSnapToExpanded(progress: SheetProgress): Boolean =
+    progress.targetValue == 1f && progress.value in 0.01f..0.99f
+
 internal fun fullscreenPanelWidth(fullW: Dp): Dp =
     if (fullW < 560.dp) 0.dp
-    else (fullW * 0.42f).coerceIn(260.dp, (fullW * 0.48f).coerceAtLeast(260.dp)).coerceAtMost(440.dp)
+    else (fullW * 0.42f).coerceIn(260.dp, 440.dp)
 
 @Composable
 fun PlayerSheet(
@@ -225,7 +241,8 @@ fun PlayerSheet(
         sheet.pullUp = 0f
         sheet.dismiss = 0f
         if (sheet.fsPull != 0f) androidx.compose.animation.core.animate(sheet.fsPull, 0f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)) { v, _ -> sheet.fsPull = v }
-        if (sheet.progress.value in 0.01f..0.99f) sheet.progress.snapTo(1f)
+        if (shouldSnapToExpanded(sheet.progress)) sheet.progress.snapTo(1f)
+        else sheet.progress.finishInterruptedCollapse()
     }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -396,7 +413,7 @@ fun PlayerSheet(
                     val down = awaitFirstDown(requireUnconsumed = false)
                     var moved = false
                     var pinched = false
-                    var dismissedByGesture = false
+                    var released = false
                     var travel = Offset.Zero
                     val velocity = androidx.compose.ui.input.pointer.util.VelocityTracker()
                     velocity.addPosition(down.uptimeMillis, down.position)
@@ -412,9 +429,9 @@ fun PlayerSheet(
                                 if (travel.getDistance() > viewConfiguration.touchSlop || zoom != 1f) moved = true
                             }
                             if (moved) {
-                                val oldW = with(density) { (fullW * sheet.floatScale).coerceIn(150.dp, fullW - floatMargin * 2).toPx() }
+                                val oldW = with(density) { (fullW * sheet.floatScale).coerceIn(150.dp, (fullW - floatMargin * 2).coerceAtLeast(150.dp)).toPx() }
                                 if (zoom != 1f) sheet.floatScale = (sheet.floatScale * zoom).coerceIn(sheet.minFloatScale, 0.9f)
-                                val newW = with(density) { (fullW * sheet.floatScale).coerceIn(150.dp, fullW - floatMargin * 2).toPx() }
+                                val newW = with(density) { (fullW * sheet.floatScale).coerceIn(150.dp, (fullW - floatMargin * 2).coerceAtLeast(150.dp)).toPx() }
                                 val x0 = if (sheet.floatX.isNaN()) fullWPx - oldW - marginPx else sheet.floatX
                                 val y0 = if (sheet.floatY.isNaN()) maxYPx else sheet.floatY
                                 sheet.floatX = x0 + pan.x - (newW - oldW) / 2f
@@ -424,23 +441,22 @@ fun PlayerSheet(
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             }
                         } while (event.changes.any { it.pressed })
-                        if (moved) {
-                            val v = velocity.calculateVelocity()
-                            // As in YouTube's app: pulled out past the bottom, or flung down, it closes.
-                            val flungDown = !pinched && v.y > 1800f && v.y > kotlin.math.abs(v.x) * 1.4f
-                            if (sheet.dismiss > 0.5f || flungDown) {
-                                dismissedByGesture = true
-                                dismissFloat(v.y)
-                            } else {
-                                if (sheet.dismiss > 0f) scope.launch {
-                                    androidx.compose.animation.core.animate(sheet.dismiss, 0f, animationSpec = spring(stiffness = Spring.StiffnessMedium)) { d, _ -> sheet.dismiss = d }
-                                }
-                                settleFloat()
-                            }
-                        }
+                        released = true
                     } finally {
-                        if (moved && !dismissedByGesture && sheet.dismiss > 0f && sheet.progress.targetValue > 0.5f) {
-                            sheet.dismiss = 0f
+                        // Only cancellation needs cleanup. A normal release owns its settle/dismiss animation.
+                        if (moved && !released) sheet.cancelFloatDrag(minYPx, maxYPx)
+                    }
+                    if (moved) {
+                        val v = velocity.calculateVelocity()
+                        // As in YouTube's app: pulled out past the bottom, or flung down, it closes.
+                        val flungDown = !pinched && v.y > 1800f && v.y > kotlin.math.abs(v.x) * 1.4f
+                        if (sheet.dismiss > 0.5f || flungDown) {
+                            dismissFloat(v.y)
+                        } else {
+                            if (sheet.dismiss > 0f) scope.launch {
+                                androidx.compose.animation.core.animate(sheet.dismiss, 0f, animationSpec = spring(stiffness = Spring.StiffnessMedium)) { d, _ -> sheet.dismiss = d }
+                            }
+                            settleFloat()
                         }
                     }
                 }
@@ -592,7 +608,7 @@ fun PlayerSheet(
                     }
                 }
                 // Fullscreen: chapters, comments and the rest open beside the video on wide screens,
-                // or as a bottom overlay in portrait fullscreen so controls still have room.
+                // or over the bottom of the video when a side panel would crowd the controls.
                 androidx.compose.animation.AnimatedVisibility(
                     sidePanelOpen, Modifier.align(Alignment.CenterEnd),
                     enter = androidx.compose.animation.slideInHorizontally { it } + fadeIn(),
@@ -608,15 +624,24 @@ fun PlayerSheet(
                         lastPanel?.let { PanelContent(it, manager, state, vm, onLink, closable = true) { sheet.panel = null } }
                     }
                 }
+                val bottomPanelFraction = 0.65f
+                val bottomPanelOpen = fs && sheet.panel != null && panelW == 0.dp
+                if (bottomPanelOpen) {
+                    Box(
+                        Modifier.fillMaxWidth().fillMaxHeight(1f - bottomPanelFraction).align(Alignment.TopCenter)
+                            .background(Color.Black.copy(alpha = 0.32f))
+                            .clickable(onClickLabel = stringResource(android.R.string.cancel)) { sheet.panel = null },
+                    )
+                }
                 androidx.compose.animation.AnimatedVisibility(
-                    fs && sheet.panel != null && panelW == 0.dp, Modifier.align(Alignment.BottomCenter),
+                    bottomPanelOpen, Modifier.align(Alignment.BottomCenter),
                     enter = slideInVertically { it } + fadeIn(),
                     exit = slideOutVertically { it } + fadeOut(),
                 ) {
                     var lastPanel by remember { mutableStateOf(sheet.panel) }
                     sheet.panel?.let { lastPanel = it }
                     Box(
-                        Modifier.fillMaxWidth().fillMaxHeight(0.65f)
+                        Modifier.fillMaxWidth().fillMaxHeight(bottomPanelFraction)
                             .background(MaterialTheme.colorScheme.background)
                             .windowInsetsPadding(WindowInsets.navigationBars.only(androidx.compose.foundation.layout.WindowInsetsSides.Bottom))
                     ) {
